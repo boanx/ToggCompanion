@@ -2,33 +2,19 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 18 Kasım 2026
+## Güncel durum — 17 Aralık 2026 (v1.3)
 
-Telefon sürümü **1.1** (versionCode2). Son paket şarjda yanlış “bağlı değil”
-gösterimini düzelten CHRGMODE_CHARGE/metinsel durum ayrıştırmasını içerir.
-Şarj gücü servisten gelirse gösterilir; ölçüm yoksa yalnız “Şarj oluyor” yazar.
-Sabit11/120kWvarsayımları kaldırılmıştır.
+Telefon sürümü **1.3** (`versionCode 4`). Güncel depo ve telefon paketi şunları içerir:
 
-- Yol Tarifi sayfasından doğrudan araca hedef/rota aktarımı.
-- ABRP'ye kullanıcı açıp kapatabildiği1dakikalık batarya/Yolculuğum tüketim
-  aktarımı. ABRP rota değişikliğini otomatik araca gönderme kaldırıldı.
-- Ayarlar → Kilometre paylaşımı: kullanıcı seçtiği Drive belge sağlayıcısında
-  tek JSON, başlangıç tarih/saati ve en az15dakikalık tekrar aralığı.
-- Gerçek odometre, düzeltilmiş yolculuk süresi/sürüş modu, kayıtlı kart sırası,
-  widget araç veri zamanı/yenilemesi ve araç-konum kapsamlı harita kaydı.
-- Paylaşılabilir, hassas verileri maskeleyen uygulama günlüğü.
+- **Yolculuk Geçmişi ve Verimlilik (`backend/` + Android Salt Okunur İstemci):**
+  - Bağımsız **Cloudflare Workers Free + D1 + Statik Türkçe Web Paneli** arka ucu (`* * * * *` tek Cron Trigger, parkta 5 dk / sürüşte 1 dk yoklama, D1 kira kilidi, zaman ağırlıklı klima/sıcaklık entegrasyonu, eğitim/değerlendirme sızıntısı olmayan LOOCV Ridge tüketim modeli ve `0–100` Çan Eğrisi / Ampirik Yüzdelik puanlama).
+  - Telefon uygulamasında (`TripHistoryActivity`) ve Web Panelinde aynı kimlik doğrulamalı salt okunur `GET /api/v1/trips` API'si üzerinden Türkçe yolculuk listesi ve detay ekranları. Bu özellik kapsamında Android uygulaması Trumore/TVA bulutunu sorgulamaz ve telefon oturumunu sunucuya aktarmaz.
+- **Uzaktan İklimlendirme (TVA HTTP/2 gRPC):** `tva-api.togg.cloud:9443` üzerinde `GetClimateControlStatus` ve `SendClimateControlCommand` (`16.0°C–30.0°C`, `0.5°C` adım, başlat/durdur + geri okuma doğrulaması). Ayrıntılar: [Uzaktan İklimlendirme ve Telemetri Envanteri](_shared/features/remote-climate-and-telemetry.md).
+- **Smart Access BLE Düzeltmeleri & Telemetri Genişletmesi:** `f0002413` / `f0002415` çift kanal yazma ayrımı, ardışık `FIRST_PACK_WAITING` kurtarma, çevrimdışı paylaşılan misafir sertifika desteği, BLE kapı/cam açıklık detayları ve bulut uyarı bayrakları (`brakeWarning`, `engineWarning`, `cpdDetected`, batarya sıcaklığı/döngü sayısı).
+- **Önceki Temel Özellikler (v1.1–v1.2):** Doğrudan araca hedef/rota aktarımı (`navigation-api.togg.cloud`), ABRP 1 dakikalık canlı batarya/tüketim eşitlemesi, Ayarlar → Drive/SAF kilometre JSON aktarımı, şarj güç/durum ayrıştırması, düzeltilmiş yolculuk süresi (`hours*60 + minutes`), One UI widget harita anlık görüntüsü ve hassas verileri maskeleyen uygulama günlüğü.
+- **Doğrulama:** Son kaynak ağacı **182 Android JUnit testi (`0` hata)**, **Android Lint (`0` hata / `0` uyarı)**, **APK v2 imza doğrulaması** ve **12 backend birim/entegrasyon testi (`0` hata)** ile doğrulanmıştır. Gerçek araç üzerinde TVA gRPC iklimlendirme, imzalı BLE komutları ve telefon kapalı canlı yolculuk kabul testi fiziksel doğrulama gerektirir.
 
-Son telefon paketi163test ve lint0hata/330uyarı ile doğrulandı; APK v2imzası
-kontrol edildi. Gerçek şarj/Drive eşitlemesi için fiziksel doğrulama hâlâ gerekir.
-Bulut sorgusu yapmak aracın yeni ölçüm yayımladığını garanti etmez.
-Smart Access'te paylaşılan sertifika alınmıştır; araçta imzalı BLE oturumu ve
-kilit/bagaj/e-motor kontrollerinin çalışması henüz doğrulanmamıştır.
-
-[1.1 telefon paketi ve sürüm notları](https://github.com/boanx/ToggCompanion/releases/tag/v1.1-20261118).
-
-APK: [GitHub Releases](https://github.com/boanx/ToggCompanion/releases). Kurulum, test ve doğrulama: [Kurulum ve doğrulama rehberi](_shared/setup-and-verification.md). Sistem haritası: [map/AGENTS.md](map/AGENTS.md).
-
-Detaylar: [1.1 sürüm özeti](_shared/releases/release-1.1-2026-11-18.md).
+> Tarihsel sürüm notları: [1.1 sürüm özeti](_shared/releases/release-1.1-2026-11-18.md) · [1.1 GitHub Release](https://github.com/boanx/ToggCompanion/releases/tag/v1.1-20261118). Kurulum ve doğrulama: [Kurulum ve doğrulama rehberi](_shared/setup-and-verification.md). Sistem haritası: [map/AGENTS.md](map/AGENTS.md).
 
 ---
 
@@ -57,11 +43,13 @@ Samsung Galaxy Watch için sıfırdan tasarlanan minimal, saf AMOLED siyah zemin
 - **Companion Bluetooth Senkronizasyonu:** Saatte oturum veya token girmeye gerek kalmaz; telefonunuz Bluetooth üzerinden verileri arka planda aktarır.
 - **🔄 Dokunmatik Senkronizasyon & Haptik Titreşim:** Saat üzerinden anında telefondan canlı veri talep edilebilir.
 
---
+---
 
-## Mimari Rehber
+## Mimari ve Sistem Haritası (ICM)
 
-İletişim kanalları ve mühendislik kuralları için [Mimari İletişim Kanalları ve Değişmez Kurallar](_shared/architecture/channels-and-invariants.md) belgesine bakın.
+- İletişim kanalları ve mühendislik kuralları: [Mimari İletişim Kanalları ve Değişmez Kurallar](_shared/architecture/channels-and-invariants.md)
+- Etkileşimli Sistem Haritası: [map/AGENTS.md](map/AGENTS.md) (`map/objects/`, `map/processes/`, `map/effects/CONTEXT.md`)
+- Paylaşılan Teknik Referanslar: [_shared/](_shared/CONTEXT.md)
 
 ---
 
@@ -134,8 +122,7 @@ Resmi sunucu tarafı salt okunur telemetri bağlantısı doğrulandığında uyg
 
 ## Güncel saat teslimi
 
-Son saat APK'sı12Ekim2026tarihli ayrı [Wear sürümündedir](https://github.com/boanx/ToggCompanion/releases/tag/v1.0-20261012-wear).
-18Kasım telefon paketlemesinde saat APK'sı yeniden derlenmedi; güncel saat
-kaynaklarındaki şarj gösterimi değişiklikleri eski saat APK'sında bulunmaz.
-Saat minSDK30ve telefonla aynı paket/imza gerektirir. Kurulum ve eşitleme adımları
-[Kurulum ve doğrulama rehberinde](_shared/setup-and-verification.md). Fiziksel saat doğrulaması manueldir.
+Son saat APK'sı 12 Ekim 2026 tarihli ayrı [Wear sürümündedir](https://github.com/boanx/ToggCompanion/releases/tag/v1.0-20261012-wear).
+Güncel v1.3 telefon paketlemesinde saat APK'sı yeniden derlenmedi; güncel saat kaynaklarındaki değişiklikler eski saat APK'sında bulunmaz.
+Saat `minSdk 30` ve telefonla aynı paket adı (`com.togg.companion`) + imza sertifikasını gerektirir. Kurulum ve eşitleme adımları
+[Kurulum ve doğrulama rehberindedir](_shared/setup-and-verification.md). Fiziksel saat doğrulaması manueldir.

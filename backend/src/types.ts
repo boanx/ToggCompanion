@@ -77,6 +77,22 @@ export interface CompletedTripSummary {
   endLongitude?: number | null;
 }
 
+export interface VehicleQuickSnapshot {
+  vehicleMeasuredAtMs: number;
+  drivingState: CanonicalDrivingState;
+  batterySoc: number | null;
+  estimatedRangeKm: number | null;
+  isCharging: boolean | null;
+  chargePowerKw: number | null;
+  lowVoltageSoc: number | null;
+  isLocked: boolean | null;
+  odometerKm: number | null;
+  outsideTempC: number | null;
+  cabinTempC: number | null;
+  latitude: number | null;
+  longitude: number | null;
+}
+
 export interface TelemetrySample {
   /** Timestamp when the vehicle produced/measured this snapshot (Unix ms). */
   vehicleMeasuredAtMs: number;
@@ -89,6 +105,12 @@ export interface TelemetrySample {
   odometerKm?: number | null;
   latitude?: number | null;
   longitude?: number | null;
+  batterySoc?: number | null;
+  estimatedRangeKm?: number | null;
+  isCharging?: boolean | null;
+  chargePowerKw?: number | null;
+  lowVoltageSoc?: number | null;
+  isLocked?: boolean | null;
   outsideTempC: number | null;
   cabinTempC: number | null;
   setpointTempC: number | null;

@@ -1,4 +1,4 @@
-import type { Env, TelemetryProvider } from './types.ts';
+import type { Env, TelemetryProvider, VehicleQuickSnapshot } from './types.ts';
 import { D1SyntheticTelemetryProvider } from './providers/synthetic-fixtures.ts';
 import {
   LiveToggCloudTelemetryProvider,
@@ -62,6 +62,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function parseLatestSnapshot(raw: unknown): VehicleQuickSnapshot | null {
+  if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+  try {
+    return JSON.parse(raw) as VehicleQuickSnapshot;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleFetch(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
 
@@ -98,7 +107,8 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       const trips = await listStoredTrips(env.DB, limit);
       const poller = await env.DB.prepare(
         `SELECT id, driving_state, next_poll_at_ms, last_vehicle_measured_at_ms,
-                last_success_receipt_at_ms, consecutive_failures, last_error_code
+                last_success_receipt_at_ms, consecutive_failures, last_error_code,
+                latest_snapshot_json
          FROM poller_state
          ORDER BY updated_at_ms DESC LIMIT 1`
       ).first<Record<string, unknown>>();
@@ -106,6 +116,7 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       const providerKind =
         (env.TELEMETRY_PROVIDER ?? 'synthetic').toLowerCase() === 'live' ? 'live' : 'synthetic';
       const liveSecrets = inspectLiveSecrets(env);
+      const latestVehicle = poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null;
 
       return jsonResponse({
         trips,
@@ -126,6 +137,7 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
           consecutiveFailures: poller ? Number(poller.consecutive_failures) : 0,
           lastErrorCode: poller && poller.last_error_code !== null ? String(poller.last_error_code) : null,
           modelVersion: CONSUMPTION_MODEL_VERSION,
+          latestVehicle,
         },
       });
     }

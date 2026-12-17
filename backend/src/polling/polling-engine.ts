@@ -9,6 +9,7 @@ import type {
   StoredTripRecord,
   TelemetryProvider,
   TelemetrySample,
+  VehicleQuickSnapshot,
 } from '../types.ts';
 import {
   aggregateTripHvacObservations,
@@ -327,6 +328,22 @@ export async function runScheduledPollTick(
     nowMs +
     (nextDrivingState === 'DRIVING' ? DRIVING_POLL_INTERVAL_MS : PARKED_POLL_INTERVAL_MS);
 
+  const quickSnapshot: VehicleQuickSnapshot = {
+    vehicleMeasuredAtMs: sample.vehicleMeasuredAtMs,
+    drivingState: nextDrivingState,
+    batterySoc: sample.batterySoc ?? null,
+    estimatedRangeKm: sample.estimatedRangeKm ?? null,
+    isCharging: sample.isCharging ?? null,
+    chargePowerKw: sample.chargePowerKw ?? null,
+    lowVoltageSoc: sample.lowVoltageSoc ?? null,
+    isLocked: sample.isLocked ?? null,
+    odometerKm: sample.odometerKm ?? null,
+    outsideTempC: sample.outsideTempC ?? null,
+    cabinTempC: sample.cabinTempC ?? null,
+    latitude: sample.latitude ?? null,
+    longitude: sample.longitude ?? null,
+  };
+
   await db
     .prepare(
       `UPDATE poller_state
@@ -341,6 +358,7 @@ export async function runScheduledPollTick(
            active_drive_started_measured_at_ms = ?,
            active_drive_start_lat = ?,
            active_drive_start_lon = ?,
+           latest_snapshot_json = ?,
            last_error_code = NULL,
            updated_at_ms = ?
        WHERE id = ? AND lease_owner = ?`
@@ -354,6 +372,7 @@ export async function runScheduledPollTick(
       activeDriveStartMs,
       activeStartLat,
       activeStartLon,
+      JSON.stringify(quickSnapshot),
       nowMs,
       stateId,
       workerId

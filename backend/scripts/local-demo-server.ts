@@ -19,6 +19,7 @@ const publicDir = join(backendRoot, 'public');
 const migrationFiles = [
   join(backendRoot, 'migrations', '0001_init.sql'),
   join(backendRoot, 'migrations', '0002_live_oauth_session.sql'),
+  join(backendRoot, 'migrations', '0003_live_vehicle_snapshot.sql'),
 ];
 
 function loadDevToken(): string {

@@ -32,6 +32,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const migrationPaths = [
   join(__dirname, '..', 'migrations', '0001_init.sql'),
   join(__dirname, '..', 'migrations', '0002_live_oauth_session.sql'),
+  join(__dirname, '..', 'migrations', '0003_live_vehicle_snapshot.sql'),
 ];
 
 function createMigratedDb(): LocalSqliteD1Database {

@@ -27,6 +27,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const migrationPaths = [
   join(__dirname, '..', 'migrations', '0001_init.sql'),
   join(__dirname, '..', 'migrations', '0002_live_oauth_session.sql'),
+  join(__dirname, '..', 'migrations', '0003_live_vehicle_snapshot.sql'),
 ];
 
 function createMigratedDb(): LocalSqliteD1Database {
@@ -50,7 +51,13 @@ describe('Togg Cloud VehicleInfo Read-Only Parser', () => {
         timestamp: '2026-10-01T10:15:30Z',
         telemetry: {
           updatedOn: '2026-10-01T12:00:00Z',
-          vehicleStatus: { content: { vehicleStat: { vehicleStatusValueEnum: 'NOT_READY' } } },
+          vehicleStatus: { content: { vehicleStat: { vehicleStatusValueEnum: 'LOCKED' } } },
+          battery: { content: { batteryStateOfCharge: { batteryStateOfChargeValue: 74 } } },
+          vehicleRange: { content: { range: { estimatedRange: 342 } } },
+          batteryPowerStatus: {
+            batteryPowerStatusContent: { lowVoltageStateOfCharge: { lowVoltageStateOfChargeValue: 96 } },
+          },
+          obcState: { content: { chargeMode: { chargeModeEnumValue: 'NO_CHARGE' } } },
           odometerStatus: {
             odometerStatusContent: {
               odometer: { odometerValue: 16387900 },
@@ -93,6 +100,13 @@ describe('Togg Cloud VehicleInfo Read-Only Parser', () => {
     assert.equal(sample.hvacActive, null);
     assert.equal(sample.hvacAuto, null);
     assert.equal(sample.fanSpeed, null);
+    // Read-only health/lock snapshot fields parsed accurately
+    assert.equal(sample.batterySoc, 74);
+    assert.equal(sample.estimatedRangeKm, 342);
+    assert.equal(sample.lowVoltageSoc, 96);
+    assert.equal(sample.isCharging, false);
+    assert.equal(sample.chargePowerKw, null);
+    assert.equal(sample.isLocked, true);
 
     // Completed trip comes strictly from currentTrip (NOT myTrip!), with odometer-anchored dedup ID
     assert.ok(sample.lastCompletedTrip !== null);
@@ -255,7 +269,14 @@ describe('LiveToggCloudTelemetryProvider — Secrets, OAuth Rotation & Read-Only
               data: {
                 timestamp: baseTimeMs + 10 * 60_000,
                 telemetry: {
-                  vehicleStatus: { vehicleStatusValueEnum: 'NOT_READY' },
+                  vehicleStatus: {
+                    vehicleStatusValueEnum: 'LOCKED',
+                    vStat: 'NOT_READY',
+                  },
+                  battery: { batteryStateOfChargeValue: 68 },
+                  vehicleRange: { estimatedRange: 315 },
+                  batteryPowerStatus: { lowVoltageStateOfChargeValue: 95 },
+                  obcState: { chargeModeEnumValue: 'NO_CHARGE' },
                   odometerStatus: {
                     odometerStatusContent: {
                       odometer: { odometerValue: 20108500 },
@@ -340,6 +361,34 @@ describe('LiveToggCloudTelemetryProvider — Secrets, OAuth Rotation & Read-Only
     // Live payload lacked HVAC setpoint/mode -> score honestly withheld
     assert.equal(trips[0].efficiencyScore, null);
     assert.equal(trips[0].dataStatusLabel, 'Klima verisi yetersiz');
+
+    // Verify GET /api/v1/trips includes read-only latestVehicle snapshot in status
+    const apiEnv: Env = {
+      ...env,
+      TRIP_API_TOKEN: 'secret-readonly-token-1234',
+    };
+    const tripsRes = await handleFetch(
+      new Request('https://worker.example/api/v1/trips?limit=10', {
+        headers: { authorization: 'Bearer secret-readonly-token-1234' },
+      }),
+      apiEnv
+    );
+    assert.equal(tripsRes.status, 200);
+    const tripsJson = (await tripsRes.json()) as {
+      status: {
+        latestVehicle: {
+          batterySoc: number | null;
+          estimatedRangeKm: number | null;
+          lowVoltageSoc: number | null;
+          isLocked: boolean | null;
+          isCharging: boolean | null;
+          odometerKm: number | null;
+        } | null;
+      };
+    };
+    assert.ok(tripsJson.status.latestVehicle !== null);
+    assert.equal(tripsJson.status.latestVehicle?.odometerKm, 20108.5);
+    assert.equal(tripsJson.status.latestVehicle?.batterySoc, null); // Call 4 (latest tick) had no battery object -> never stale-filled!
 
     // Verify VIN permission denial on 401 does NOT loop token refresh & FriendVehicleInfo routing works
     let permOauthCalls = 0;

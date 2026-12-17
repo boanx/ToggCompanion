@@ -13,6 +13,9 @@ const btnLogout = document.getElementById('btn-logout');
 const tripCountBadge = document.getElementById('trip-count-badge');
 const pollerSummary = document.getElementById('poller-summary');
 const tripListEl = document.getElementById('trip-list');
+const vehicleStrip = document.getElementById('vehicle-strip');
+const vehicleSyncPill = document.getElementById('vehicle-sync-pill');
+const vehicleStripGrid = document.getElementById('vehicle-strip-grid');
 
 const detailEmpty = document.getElementById('detail-empty');
 const detailContent = document.getElementById('detail-content');
@@ -74,6 +77,7 @@ function clearSession(errorMsg = '') {
   sessionStorage.removeItem(SESSION_TOKEN_KEY);
   dashboardPanel.classList.add('hidden');
   headerActions.classList.add('hidden');
+  if (vehicleStrip) vehicleStrip.classList.add('hidden');
   authPanel.classList.remove('hidden');
   if (errorMsg) {
     authError.textContent = errorMsg;
@@ -118,6 +122,7 @@ async function loadTrips() {
     pollerSummary.textContent = `Örnekleme: ${stateTr} · Son araç ölçümü: ${lastMeas}`;
   }
 
+  renderVehicleStrip(st);
   renderTripList();
 
   if (cachedTrips.length > 0) {
@@ -139,6 +144,82 @@ async function loadTrips() {
     } else {
       detailEmpty.textContent = 'Henüz kaydedilmiş yolculuk bulunmuyor.';
     }
+  }
+}
+
+function appendVehicleChip(labelText, valueNodeOrText) {
+  const chip = document.createElement('div');
+  chip.className = 'vehicle-chip';
+  const lbl = document.createElement('span');
+  lbl.className = 'metric-label';
+  lbl.textContent = labelText;
+  chip.appendChild(lbl);
+
+  if (typeof valueNodeOrText === 'string') {
+    const val = document.createElement('strong');
+    val.textContent = valueNodeOrText;
+    chip.appendChild(val);
+  } else {
+    chip.appendChild(valueNodeOrText);
+  }
+  vehicleStripGrid.appendChild(chip);
+}
+
+function renderVehicleStrip(st) {
+  if (!vehicleStrip || !vehicleSyncPill || !vehicleStripGrid) return;
+  const v = st.latestVehicle;
+  vehicleStripGrid.innerHTML = '';
+
+  if (!v) {
+    vehicleStrip.classList.add('hidden');
+    return;
+  }
+
+  vehicleStrip.classList.remove('hidden');
+  const stateLabel =
+    v.drivingState === 'DRIVING'
+      ? 'Sürüşte'
+      : v.drivingState === 'PARKED'
+        ? 'Park Halinde'
+        : 'Bilinmiyor';
+  vehicleSyncPill.textContent = `${stateLabel} · ${fmtDateTr(v.vehicleMeasuredAtMs)}`;
+
+  appendVehicleChip('Batarya', v.batterySoc !== null ? `%${fmtNum(v.batterySoc, 1)}` : '—');
+  appendVehicleChip(
+    'Tahmini Menzil',
+    v.estimatedRangeKm !== null ? `${fmtNum(v.estimatedRangeKm, 0)} km` : '—'
+  );
+
+  let chargeText = '—';
+  if (v.isCharging === true) {
+    chargeText =
+      v.chargePowerKw !== null ? `Şarjda (${fmtNum(v.chargePowerKw, 1)} kW)` : 'Şarjda';
+  } else if (v.isCharging === false) {
+    chargeText = 'Beklemede';
+  }
+  appendVehicleChip('Şarj Durumu', chargeText);
+  appendVehicleChip('12V Akü', v.lowVoltageSoc !== null ? `%${fmtNum(v.lowVoltageSoc, 0)}` : '—');
+  appendVehicleChip(
+    'Kilit',
+    v.isLocked === true ? 'Kilitli' : v.isLocked === false ? 'Açık' : '—'
+  );
+  appendVehicleChip(
+    'Odometre',
+    v.odometerKm !== null ? `${fmtNum(v.odometerKm, 0)} km` : '—'
+  );
+  const outPart = v.outsideTempC !== null ? `${fmtNum(v.outsideTempC, 1)}°C` : '—';
+  const cabPart = v.cabinTempC !== null ? `${fmtNum(v.cabinTempC, 1)}°C` : '—';
+  appendVehicleChip('Dış / Kabin', `${outPart} / ${cabPart}`);
+
+  if (v.latitude !== null && v.longitude !== null) {
+    const link = document.createElement('a');
+    link.href = `https://www.google.com/maps?q=${encodeURIComponent(`${v.latitude},${v.longitude}`)}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = `Haritada Aç (${fmtNum(v.latitude, 4)}, ${fmtNum(v.longitude, 4)})`;
+    appendVehicleChip('Konum', link);
+  } else {
+    appendVehicleChip('Konum', '—');
   }
 }
 

@@ -536,6 +536,8 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
   const telem = asRecord(data.telemetry) ?? data;
 
   const batteryObj = asRecord(telem.battery);
+  const battPowerObj = asRecord(telem.batteryPowerStatus);
+  const rangeObj = asRecord(telem.vehicleRange);
   const tpmsSensorsObj = asRecord(telem.tirePressureSensors);
   const vehStatusObj = asRecord(telem.vehicleStatus);
   const odoObj = asRecord(telem.odometerStatus);
@@ -676,6 +678,63 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
     ? parseCurrentTripSummary(curTripObj, odometerKm, latitude, longitude)
     : null;
 
+  // Read-only vehicle health & charging summary fields (strictly non-fabricated; null when absent)
+  const rawSoc =
+    searchNumberRecursive(batteryObj, [
+      'batteryStateOfChargeValue',
+      'batteryStateOfCharge',
+      'soc',
+      'batterySoc',
+      'value',
+    ]) ?? searchNumberRecursive(telem, ['batteryStateOfChargeValue', 'batterySoc', 'soc']);
+  const batterySoc = rawSoc !== null && rawSoc >= 0 && rawSoc <= 100 ? Math.round(rawSoc) : null;
+
+  const rawRange =
+    searchNumberRecursive(rangeObj, ['range', 'estimatedRange', 'estRange', 'vehicleRange', 'value']) ??
+    searchNumberRecursive(telem, ['estimatedRange', 'range']);
+  const estimatedRangeKm = rawRange !== null && rawRange >= 0 && rawRange <= 1200 ? Math.round(rawRange) : null;
+
+  const rawLvSoc =
+    searchNumberRecursive(battPowerObj, ['lowVoltageStateOfChargeValue', 'lowVoltageSoc', 'auxBatterySoc']) ??
+    searchNumberRecursive(vehStatusObj, ['lowVoltageStateOfChargeValue', 'lowVoltageSoc']) ??
+    searchNumberRecursive(telem, ['lowVoltageSoc', 'lowVoltageStateOfChargeValue']);
+  const lowVoltageSoc = rawLvSoc !== null && rawLvSoc >= 0 && rawLvSoc <= 100 ? Math.round(rawLvSoc) : null;
+
+  const rawChargeMode =
+    searchStringRecursive(obcObj, ['chargeModeEnumValue', 'chargeMode', 'chargingMode']) ??
+    searchStringRecursive(telem, ['chargeMode', 'chargingMode']);
+  const directCharging = searchBooleanRecursive(telem, ['isCharging', 'charging', 'chargingActive']);
+  let isCharging: boolean | null = directCharging;
+  if (isCharging === null && rawChargeMode) {
+    const cmUpper = rawChargeMode.trim().toUpperCase();
+    if (
+      cmUpper.includes('NOT') ||
+      cmUpper.includes('NO_CHARG') ||
+      cmUpper.includes('DISCONNECT') ||
+      cmUpper.includes('IDLE') ||
+      cmUpper.includes('NONE')
+    ) {
+      isCharging = false;
+    } else if (cmUpper.includes('CHARG')) {
+      isCharging = true;
+    }
+  }
+  const rawPowerKw = isCharging
+    ? searchNumberRecursive(telem, ['chargePowerKw', 'chargingPower', 'chargePower', 'chargerPower', 'powerKw'])
+    : null;
+  const chargePowerKw = rawPowerKw !== null && rawPowerKw > 0 && rawPowerKw <= 350 ? Number(rawPowerKw.toFixed(1)) : null;
+
+  const vStatRaw = searchStringRecursive(vehStatusObj, ['vehicleStatusValueEnum', 'vehicleStat', 'status']);
+  let isLocked: boolean | null = searchBooleanRecursive(vehStatusObj, ['isLocked', 'locked']);
+  if (isLocked === null && vStatRaw !== null) {
+    const vUpper = vStatRaw.trim().toUpperCase();
+    if (vUpper.includes('UNLOCK') || vUpper.includes('OPEN')) {
+      isLocked = false;
+    } else if (vUpper.includes('LOCK')) {
+      isLocked = true;
+    }
+  }
+
   return {
     vehicleMeasuredAtMs,
     powerState,
@@ -684,6 +743,12 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
     odometerKm,
     latitude,
     longitude,
+    batterySoc,
+    estimatedRangeKm,
+    isCharging,
+    chargePowerKw,
+    lowVoltageSoc,
+    isLocked,
     outsideTempC,
     cabinTempC,
     setpointTempC,

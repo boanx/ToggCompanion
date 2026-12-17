@@ -418,3 +418,33 @@ h3 {
   text-align: center;
   color: var(--text-muted);
 }
+
+.vehicle-strip {
+  margin-bottom: 18px;
+}
+
+.vehicle-strip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.vehicle-chip {
+  background: var(--bg-tile);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vehicle-chip a {
+  color: var(--accent-togg);
+  font-weight: 700;
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+
+.vehicle-chip a:hover {
+  text-decoration: underline;
+}

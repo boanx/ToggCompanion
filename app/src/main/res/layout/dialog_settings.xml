@@ -87,6 +87,13 @@
         android:text="Kilometre paylaşımı"
         android:textColor="@color/accent_togg" />
 
+    <Button
+        android:id="@+id/btn_settings_trip_history"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Yolculuk geçmişi ve verimlilik"
+        android:textColor="@color/accent_togg" />
+
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

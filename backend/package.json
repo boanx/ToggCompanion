@@ -1,0 +1,19 @@
+{
+  "name": "togg-companion-trip-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers Free + D1 + Static Web Dashboard for Togg Companion Trip History and Efficiency",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "demo": "node scripts/local-demo-server.ts",
+    "setup:togg": "node scripts/setup-togg-secrets.ts",
+    "d1:migrate:local": "wrangler d1 migrations apply togg-trip-efficiency --local",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "wrangler": "^4.10.0"
+  }
+}

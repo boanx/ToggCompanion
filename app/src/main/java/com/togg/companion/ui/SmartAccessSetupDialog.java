@@ -34,7 +34,8 @@ final class SmartAccessSetupDialog {
         scroll.addView(content);
 
         TextView explanation = new TextView(activity);
-        explanation.setText("Araç bilgilerinizi doğrulayın ve dijital anahtarınızı etkinleştirin. Paylaşılan anahtar için daveti kabul edip araç sahibinin onayını tamamlayın.");
+        explanation.setText("Araç bilgilerinizi doğrulayın ve dijital anahtarınızı etkinleştirin.\n\n"
+                + "Önemli (Master Anahtar / Aynı Kullanıcı Adı): Trumore ana dijital anahtarının EC P-256 özel anahtarı donanım tabanlı AndroidKeyStore içinde uygulama kimliğine (UID) kilitlidir; aynı Togg ID ile giriş yapılsa bile başka bir uygulamaya veya telefona kopyalanamaz. 'Yeni dijital anahtar oluştur' işlemi sunucuda yeni sahip anahtarı üretir (OWNER_PHONE_CONFLICT) ve Trumore'daki mevcut anahtarı devre dışı bırakabilir. Trumore anahtarınızı bozmadan kullanmak için aşağıdaki 'Paylaşılan Anahtar' akışını tercih edin.");
         content.addView(explanation);
 
         TextView vinLabel = new TextView(activity);
@@ -90,8 +91,8 @@ final class SmartAccessSetupDialog {
 
         TextView guestNote = new TextView(activity);
         SmartAccessAccountStorage guestStorage = new SmartAccessAccountStorage(activity);
-        guestNote.setText(guestStorage.hasValidToken()
-                ? "Ayrı paylaşılan anahtar hesabı kayıtlı. Daveti inceleyip kabul edin, ardından paylaşılan anahtarı etkinleştirin."
+        guestNote.setText(guestStorage.hasAccount()
+                ? "Ayrı paylaşılan anahtar hesabı kayıtlı. Daveti inceleyip kabul edin, ardından paylaşılan anahtarı etkinleştirin (BLE sertifikası çevrimdışı da çalışır)."
                 : "Mevcut Trumore anahtarını korumak için ayrı paylaşılan anahtar hesabıyla giriş yapın; ardından daveti inceleyin.");
         content.addView(guestNote);
         Button guestLogin = new Button(activity);

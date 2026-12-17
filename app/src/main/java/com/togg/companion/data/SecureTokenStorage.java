@@ -257,13 +257,27 @@ public final class SecureTokenStorage {
             json.put("tfr", t.tirePressureFR); json.put("ttfr", t.tireTempFR);
             json.put("trl", t.tirePressureRL); json.put("ttrl", t.tireTempRL);
             json.put("trr", t.tirePressureRR); json.put("ttrr", t.tireTempRR); json.put("tpms", t.tpmsSensorOk);
-            json.put("cabin", t.cabinTempCelsius); json.put("targetHvac", t.targetHvacCelsius);
-            json.put("outside", t.outdoorTempCelsius); json.put("climate", t.isClimateActive);
+            putFiniteDouble(json, "cabin", t.cabinTempCelsius);
+            putFiniteDouble(json, "targetHvac", t.targetHvacCelsius);
+            putFiniteDouble(json, "outside", t.outdoorTempCelsius);
+            json.put("climate", t.isClimateActive);
             json.put("defrost", t.isDefrostActive); json.put("seatDriver", t.seatHeaterDriver);
             json.put("seatPassenger", t.seatHeaterPassenger); json.put("steering", t.steeringHeaterActive);
             json.put("locked", t.isLocked); json.put("doorFL", t.doorOpenFL); json.put("doorFR", t.doorOpenFR);
             json.put("doorRL", t.doorOpenRL); json.put("doorRR", t.doorOpenRR); json.put("trunk", t.trunkOpen);
             json.put("frunk", t.frunkOpen); json.put("windows", t.windowsOpen); json.put("chargePort", t.chargePortOpen);
+            json.put("winFL", t.windowOpenFL); json.put("winFR", t.windowOpenFR);
+            json.put("winRL", t.windowOpenRL); json.put("winRR", t.windowOpenRR);
+            json.put("hasBleWin", t.hasBleWindowTelemetry);
+            json.put("bleInRange", t.bleInRange); json.put("bleCanStart", t.bleCanStart);
+            json.put("bleCanTrunk", t.bleCanTrunkOpen); json.put("bleCanWin", t.bleCanWindowControl);
+            json.put("blePower", t.blePowerState);
+            putFiniteDouble(json, "battTemp", t.batteryTempCelsius);
+            json.put("battCycles", t.batteryCycleCount);
+            json.put("brakeWarn", t.brakeWarning); json.put("engineWarn", t.engineWarning);
+            json.put("cpd", t.cpdDetected);
+            json.put("vehModel", t.vehicleModel); json.put("vehYear", t.vehicleYear);
+            json.put("vehColor", t.vehicleColor); json.put("fwVer", t.firmwareVersion);
             json.put("sam", t.samConnected); json.put("headlights", t.headlightsOn); json.put("ready", t.isReadyToDrive);
             json.put("odometer", t.odometerKm); json.put("driveMode", t.driveMode);
             json.put("tripDistance", t.lastTripDistanceKm); json.put("tripDuration", t.lastTripDurationMin);
@@ -274,6 +288,12 @@ public final class SecureTokenStorage {
             putTrip(json, "myTrip", t.myTrip);
             prefs.edit().putString(KEY_ACTIVE_TELEMETRY, json.toString()).apply();
         } catch (Exception ignored) { }
+    }
+
+    private static void putFiniteDouble(JSONObject json, String key, double value) throws Exception {
+        if (Double.isFinite(value)) {
+            json.put(key, value);
+        }
     }
 
     private static void putTrip(JSONObject json, String key, VehicleTelemetry.TripData trip) throws Exception {
@@ -293,7 +313,7 @@ public final class SecureTokenStorage {
                     j.optInt("chargeLimit", 80), j.optDouble("capacity", 88.5), j.optDouble("lastEnergy"),
                     j.optInt("12v"), j.optDouble("12vVolts", 13.2), j.optDouble("tfl"), j.optInt("ttfl"),
                     j.optDouble("tfr"), j.optInt("ttfr"), j.optDouble("trl"), j.optInt("ttrl"), j.optDouble("trr"), j.optInt("ttrr"),
-                    j.optBoolean("tpms"), j.optDouble("cabin"), j.optDouble("targetHvac"), j.optDouble("outside"),
+                    j.optBoolean("tpms", true), j.optDouble("cabin", Double.NaN), j.optDouble("targetHvac", Double.NaN), j.optDouble("outside", Double.NaN),
                     j.optBoolean("climate"), j.optBoolean("defrost"), j.optInt("seatDriver"), j.optInt("seatPassenger"),
                     j.optBoolean("steering"), j.optBoolean("locked"), j.optBoolean("doorFL"), j.optBoolean("doorFR"),
                     j.optBoolean("doorRL"), j.optBoolean("doorRR"), j.optBoolean("trunk"), j.optBoolean("frunk"),
@@ -302,7 +322,18 @@ public final class SecureTokenStorage {
                     j.optDouble("tripConsumption"), j.optInt("tripSpeed"), j.optDouble("lat"), j.optDouble("lon"),
                     j.optString("address"), j.optInt("parkDuration"), j.optLong("timestamp"),
                     getTrip(j, "currentTrip"), getTrip(j, "lastChargeTrip"), getTrip(j, "myTrip"),
-                    j.optBoolean("headlights"), j.optBoolean("ready"));
+                    j.optBoolean("headlights"), j.optBoolean("ready"),
+                    new VehicleTelemetry.ExtraTelemetry(
+                            j.optBoolean("winFL"), j.optBoolean("winFR"),
+                            j.optBoolean("winRL"), j.optBoolean("winRR"),
+                            j.optBoolean("hasBleWin"), j.optBoolean("bleInRange"),
+                            j.optBoolean("bleCanStart"), j.optBoolean("bleCanTrunk"),
+                            j.optBoolean("bleCanWin"), j.optString("blePower", ""),
+                            j.optDouble("battTemp", Double.NaN), j.optInt("battCycles", -1),
+                            j.optBoolean("brakeWarn"), j.optBoolean("engineWarn"),
+                            j.optBoolean("cpd"), j.optString("vehModel", ""),
+                            j.optString("vehYear", ""), j.optString("vehColor", ""),
+                            j.optString("fwVer", "")));
         } catch (Exception ignored) { return null; }
     }
 
@@ -355,8 +386,11 @@ public final class SecureTokenStorage {
     private static final String KEY_LAST_KNOWN_ADDR = "last_known_addr";
     private static final String KEY_QUICK_ACTIONS_ORDER = "quick_actions_order";
     private static final String KEY_HEADLIGHTS_ON = "headlights_on";
+    private static final String KEY_CLIMATE_TARGET_TEMP = "climate_target_temp_c";
+    private static final String KEY_TRIP_BACKEND_URL = "trip_efficiency_backend_url";
+    private static final String KEY_TRIP_BACKEND_TOKEN = "trip_efficiency_backend_token";
 
-    public static final String DEFAULT_QUICK_ACTIONS = "lock,trunk";
+    public static final String DEFAULT_QUICK_ACTIONS = "lock,trunk,climate";
 
     private static final String KEY_APP_THEME = "app_theme";
 
@@ -420,5 +454,38 @@ public final class SecureTokenStorage {
 
     public void setHeadlightsOn(boolean on) {
         prefs.edit().putBoolean(KEY_HEADLIGHTS_ON, on).apply();
+    }
+
+    public double getClimateTargetTemp() {
+        long raw = prefs.getLong(KEY_CLIMATE_TARGET_TEMP,
+                Double.doubleToLongBits(com.togg.companion.core.ClimateControlStatus.DEFAULT_TEMP_C));
+        return com.togg.companion.core.ClimateControlStatus.clampTemperature(Double.longBitsToDouble(raw));
+    }
+
+    public void setClimateTargetTemp(double celsius) {
+        double clamped = com.togg.companion.core.ClimateControlStatus.clampTemperature(celsius);
+        prefs.edit().putLong(KEY_CLIMATE_TARGET_TEMP, Double.doubleToLongBits(clamped)).apply();
+    }
+
+    public String getTripBackendUrl() {
+        String url = prefs.getString(KEY_TRIP_BACKEND_URL, "");
+        return url != null ? url.trim() : "";
+    }
+
+    public void setTripBackendUrl(String url) {
+        prefs.edit().putString(KEY_TRIP_BACKEND_URL, url != null ? url.trim() : "").apply();
+    }
+
+    public String getTripBackendToken() {
+        String token = prefs.getString(KEY_TRIP_BACKEND_TOKEN, "");
+        return token != null ? token.trim() : "";
+    }
+
+    public void setTripBackendToken(String token) {
+        prefs.edit().putString(KEY_TRIP_BACKEND_TOKEN, token != null ? token.trim() : "").apply();
+    }
+
+    public boolean hasTripBackendConfig() {
+        return !getTripBackendUrl().isEmpty() && getTripBackendToken().length() >= 12;
     }
 }

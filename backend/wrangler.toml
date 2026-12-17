@@ -1,0 +1,30 @@
+name = "togg-companion-trip-efficiency"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+
+# Single 1-minute Cron Trigger (Cloudflare Workers Free tier compatible).
+# D1 poller_state.next_poll_at_ms enforces 5-minute parked vs 1-minute driving cadence
+# without calling the vehicle data source when a poll is not yet due.
+[triggers]
+crons = ["* * * * *"]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "togg-trip-efficiency"
+database_id = "e7c5e535-76f2-483e-b4fe-371178272852"
+migrations_dir = "migrations"
+
+[vars]
+TELEMETRY_PROVIDER = "live"
+POLL_TIMEOUT_MS = "8000"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true

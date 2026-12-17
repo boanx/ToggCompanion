@@ -16,3 +16,9 @@ wear/build/
 .gradle-local/
 .gradle-user/
 .android-user/
+/dist/
+backend/node_modules/
+backend/.wrangler/
+backend/.dev.vars
+backend/*.sqlite
+backend/*.sqlite-*

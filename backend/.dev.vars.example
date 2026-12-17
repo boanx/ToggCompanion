@@ -1,0 +1,8 @@
+# Copy to .dev.vars for local wrangler dev / npm run demo. Never commit .dev.vars.
+TRIP_API_TOKEN=change-me-local-readonly-token-at-least-24-chars
+
+# Optional local live-mode secrets (in production, store exclusively in Cloudflare Worker Secrets
+# via Cloudflare Dashboard or `npm run setup:togg`):
+# TOGG_VIN=NL1XXXXXXXXXXXXXX
+# TOGG_REFRESH_TOKEN=your-dedicated-offline-refresh-token
+# TOGG_OWNER_ID=

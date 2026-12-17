@@ -26,7 +26,8 @@ public final class SmartAccessSession {
     private final SmartAccessProtocol.Reassembler incoming = new SmartAccessProtocol.Reassembler();
     private byte[] carKey, ownNonce, samNonce;
     private List<byte[]> outgoing;
-    private int outgoingRequest, outgoingBlock;
+    private static final int MAX_CERTIFICATE_SENDS_PER_HANDSHAKE = 3;
+    private int outgoingRequest, outgoingBlock, certificateSendCount;
     private int incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
     private long counter = -1;
     private volatile long statusAt;
@@ -124,8 +125,19 @@ public final class SmartAccessSession {
         if (frame.state == SmartAccessProtocol.RequestState.FIRST_PACK_WAITING) {
             switch (frame.commandId) {
                 case SmartAccessProtocol.REQUEST_USER_CERTIFICATE:
-                    if (certificateAccepted || ready || command != null || outgoing != null)
+                    if (ready || phoneProofAccepted || carProofAccepted || command != null
+                            || (outgoing != null && outgoingRequest != SmartAccessProtocol.REQUEST_USER_CERTIFICATE))
                         throw new IllegalArgumentException("Oturum yeniden yetkilendirme istiyor.");
+                    if (certificateSendCount >= MAX_CERTIFICATE_SENDS_PER_HANDSHAKE)
+                        throw new IllegalArgumentException("Sertifika alışverişi tekrar sınırını aştı.");
+                    // SAM firmware can issue a fresh FIRST_PACK_WAITING right after
+                    // acknowledging the initial certificate transfer (verified against
+                    // Trumore 0x2295404 and live vehicle logs). Reset pending certificate
+                    // state and answer cleanly instead of aborting the GATT session.
+                    certificateSendCount++;
+                    outgoing = null;
+                    certificateAccepted = false;
+                    if (samNonce != null) { Arrays.fill(samNonce, (byte) 0); samNonce = null; }
                     listener.onStage("Araç kullanıcı sertifikasını istiyor; sertifika gönderiliyor.");
                     sendData(SmartAccessProtocol.USER_CERTIFICATE_MSG, certificate.getRawCertificate(), frame.commandId);
                     break;

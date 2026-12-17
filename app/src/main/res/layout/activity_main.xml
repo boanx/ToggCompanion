@@ -185,6 +185,19 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
 
+            <!-- Tab 4: Klima -->
+            <TextView
+                android:id="@+id/tab_climate"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/tab_unselected_bg"
+                android:gravity="center"
+                android:paddingHorizontal="14dp"
+                android:text="@string/tab_climate"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+
             <!-- Tab 5: Güvenlik -->
             <TextView
                 android:id="@+id/tab_security"
@@ -601,6 +614,15 @@
                                     android:textStyle="bold" />
                             </LinearLayout>
                         </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tv_battery_diagnostics"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="Batarya sıcaklığı &amp; çevrim verisi bekleniyor"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
                     </LinearLayout>
                 </LinearLayout>
 
@@ -861,6 +883,7 @@
                             android:textSize="11sp" />
 
                         <TextView
+                            android:id="@+id/tv_tpms_sensor_status"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
@@ -1083,6 +1106,16 @@
                                 android:textColor="@color/accent_blue"
                                 android:textSize="12sp" />
                         </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tv_climate_note"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="Uzaktan iklimlendirme Togg TVA gRPC servisi üzerinden gönderilir ve etkinleştirildiğinde 15 dakika çalışır (16.0°C – 30.0°C). Uyku modundaki aracın uyanması 1-2 dakika sürebilir."
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11.5sp" />
                     </LinearLayout>
                 </LinearLayout>
 
@@ -1200,42 +1233,56 @@
                             android:textStyle="bold" />
 
                         <TextView
+                            android:id="@+id/tv_sec_front_doors"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="• Sol Ön / Sağ Ön Kapı: Kapalı"
+                            android:text="• Sol Ön / Sağ Ön Kapı: —"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
 
                         <TextView
+                            android:id="@+id/tv_sec_rear_doors"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="• Sol Arka / Sağ Arka Kapı: Kapalı"
+                            android:text="• Sol Arka / Sağ Arka Kapı: —"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
 
                         <TextView
+                            android:id="@+id/tv_sec_apertures"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="• Ön Kaput (Frunk): Kapalı"
+                            android:text="• Bagaj Kapağı: —"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
 
                         <TextView
+                            android:id="@+id/tv_sec_windows"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="• Camlar: Tam Kapalı"
+                            android:text="• Camlar: BLE bağlı değil (Bulut sağlamıyor)"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
 
                         <TextView
+                            android:id="@+id/tv_sec_ble_capabilities"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="• Şarj Port Kapağı: Kilitli"
+                            android:text="• BLE Menzil &amp; Güç Modu: —"
                             android:textColor="@color/text_primary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tv_sec_vehicle_warnings"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="• Araç Uyarıları &amp; Sürüm: —"
+                            android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -1557,6 +1604,43 @@
                                     android:textStyle="bold" />
                             </LinearLayout>
                         </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Independent Read-Only Trip History & Efficiency Backend Card -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="18dp"
+                        android:background="@drawable/card_bg"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Yolculuk Geçmişi ve Verimlilik"
+                            android:textColor="@color/accent_togg"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Bağımsız sunucu tarafından kaydedilen tamamlanmış yolculukları, iklimlendirme etkisini ve 0–100 verimlilik puanlarını görüntüleyin."
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btn_open_trip_history"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginTop="12dp"
+                            android:background="@drawable/btn_outline"
+                            android:text="Yolculuk Geçmişi ve Verimlilik Ekranını Aç"
+                            android:textColor="@color/accent_togg"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
 

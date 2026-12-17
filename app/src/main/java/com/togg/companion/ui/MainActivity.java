@@ -56,6 +56,7 @@ import java.util.Set;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.togg.companion.R;
+import com.togg.companion.core.ClimateControlStatus;
 import com.togg.companion.core.DigitalKey;
 import com.togg.companion.core.GezRouteBridge;
 import com.togg.companion.core.DigitalKeyManager;
@@ -66,6 +67,7 @@ import com.togg.companion.core.VehicleBleManager;
 import com.togg.companion.data.SecureTokenStorage;
 import com.togg.companion.data.TelemetryDatabaseHelper;
 import com.togg.companion.data.remote.TvaApiClient;
+import com.togg.companion.data.remote.TvaClimateGrpcClient;
 import com.togg.companion.core.AppLog;
 import com.togg.companion.service.AbrpSyncService;
 import com.togg.companion.wearable.WearSyncManager;
@@ -96,6 +98,7 @@ public final class MainActivity extends Activity {
     private SecureTokenStorage storage;
     private TelemetryDatabaseHelper dbHelper;
     private TvaApiClient apiClient;
+    private TvaClimateGrpcClient climateClient;
 
     private SwipeRefreshLayout swipeRefresh;
     private ScrollView scrollRoot;
@@ -110,8 +113,17 @@ public final class MainActivity extends Activity {
     private TextView tvAppRefreshTime;
     private TextView tvSyncStatus;
 
-    // 7 Tabs Navigation Elements
+    // 9 Tabs Navigation Elements
     public static final String EXTRA_DIRECTIONS = "open_directions";
+    private static final int TAB_HOME = 0;
+    private static final int TAB_BATTERY = 1;
+    private static final int TAB_AUX_BATTERY = 2;
+    private static final int TAB_TIRES = 3;
+    private static final int TAB_CLIMATE = 4;
+    private static final int TAB_SECURITY = 5;
+    private static final int TAB_DRIVE = 6;
+    private static final int TAB_LOCATION = 7;
+    private static final int TAB_DIRECTIONS = 8;
     private DirectionsPage directionsPage;
     private TextView[] tabButtons;
     private View[] tabPages;
@@ -130,6 +142,7 @@ public final class MainActivity extends Activity {
     private TextView tvChargePower;
     private TextView tvBatteryCapacity;
     private TextView tvLastChargeKwh;
+    private TextView tvBatteryDiagnostics;
 
     // Page 2: 12V Akü & Sistem
     private TextView tv12vSoc;
@@ -141,6 +154,7 @@ public final class MainActivity extends Activity {
     private TextView tvTpFR;
     private TextView tvTpRL;
     private TextView tvTpRR;
+    private TextView tvTpmsSensorStatus;
 
     // Page 4: İklimlendirme / HVAC
     private TextView tvCabinTemp;
@@ -158,6 +172,12 @@ public final class MainActivity extends Activity {
     private Button btnDoorToggle;
     private TextView tvTrunkStatus;
     private Button btnTrunkToggle;
+    private TextView tvSecFrontDoors;
+    private TextView tvSecRearDoors;
+    private TextView tvSecApertures;
+    private TextView tvSecWindows;
+    private TextView tvSecBleCapabilities;
+    private TextView tvSecVehicleWarnings;
 
     // Page 5: Dijital Anahtar Views
     private TextView tvPhoneKeyBadge;
@@ -191,7 +211,9 @@ public final class MainActivity extends Activity {
     private boolean isClimateActive = false;
     private boolean isDefrostActive = false;
     private boolean isHeadlightsOn = false;
-    private double currentTargetTemp = 21.5;
+    private boolean climateCommandPending = false;
+    private String climateStatusDetail = "";
+    private double currentTargetTemp = ClimateControlStatus.DEFAULT_TEMP_C;
     private VehicleTelemetry currentTelemetry;
 
     // Quick Actions Bar
@@ -209,9 +231,13 @@ public final class MainActivity extends Activity {
             if (signed.lockState != com.togg.companion.core.SmartAccessProtocol.LockState.INIT_STATE)
                 isDoorLocked = signed.lockState == com.togg.companion.core.SmartAccessProtocol.LockState.CLOSED;
             isTrunkOpen = signed.ajarTrunkLid;
+            if (currentTelemetry != null) {
+                currentTelemetry = currentTelemetry.withSmartAccessStatus(signed);
+            }
             updateDoorUi(); updateTrunkUi();
         }
-        updateBleStatus(); updateEmotorCard(); renderDigitalKeyCard();
+        updateSecurityTelemetryUi(currentTelemetry, storage != null && storage.isDemoMode());
+        updateBleStatus(); updateEmotorCard(); renderDigitalKeyCard(); renderHomeCards();
     });
     private final VehicleBleManager.OnBleStateChangeListener bleListener = state -> {
         updateBleStatus();
@@ -227,6 +253,7 @@ public final class MainActivity extends Activity {
         updateEmotorCard();
         updateDoorUi();
         updateTrunkUi();
+        updateSecurityTelemetryUi(updated, storage != null && storage.isDemoMode());
         updateHeroCarVisual();
         renderQuickActionsBar();
         renderHomeCards();
@@ -248,6 +275,8 @@ public final class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
         dbHelper = new TelemetryDatabaseHelper(this);
         apiClient = new TvaApiClient(storage);
+        climateClient = new TvaClimateGrpcClient(storage);
+        currentTargetTemp = storage.getClimateTargetTemp();
 
         bindViews();
         directionsPage = new DirectionsPage(this, storage);
@@ -258,7 +287,7 @@ public final class MainActivity extends Activity {
         updateBleStatus();
 
         // Default to Tab 0 (Ana Sayfa)
-        selectTab(getIntent().getBooleanExtra(EXTRA_DIRECTIONS, false) ? 7 : 0);
+        selectTab(getIntent().getBooleanExtra(EXTRA_DIRECTIONS, false) ? TAB_DIRECTIONS : TAB_HOME);
 
         isHeadlightsOn = storage.isHeadlightsOn();
         renderQuickActionsBar();
@@ -282,7 +311,9 @@ public final class MainActivity extends Activity {
             isTrunkOpen = cached.trunkOpen;
             isHeadlightsOn = cached.headlightsOn;
             isClimateActive = cached.isClimateActive;
-            currentTargetTemp = cached.targetHvacCelsius > 0 ? cached.targetHvacCelsius : 21.5;
+            currentTargetTemp = Double.isFinite(cached.targetHvacCelsius) && cached.targetHvacCelsius >= 15.0
+                    ? ClimateControlStatus.clampTemperature(cached.targetHvacCelsius)
+                    : storage.getClimateTargetTemp();
             renderTelemetry(cached, storage.isDemoMode());
             updateHeroCarVisual();
             renderQuickActionsBar();
@@ -305,7 +336,7 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.getBooleanExtra(EXTRA_DIRECTIONS, false)) selectTab(7);
+        if (intent != null && intent.getBooleanExtra(EXTRA_DIRECTIONS, false)) selectTab(TAB_DIRECTIONS);
         if (intent != null && ACTION_WIDGET_REFRESH.equals(intent.getAction())) refreshTelemetry();
         handleActionIntent(intent);
         handleDigitalKeyIntent(intent);
@@ -355,24 +386,26 @@ public final class MainActivity extends Activity {
         tvAppRefreshTime = findViewById(R.id.tv_app_refresh_time);
         tvSyncStatus = findViewById(R.id.tv_sync_status);
 
-        // 7 Tab Selector Buttons (Fixed at Top)
+        // 9 Tab Selector Buttons (Fixed at Top)
         tabButtons = new TextView[]{
                 findViewById(R.id.tab_home),
                 findViewById(R.id.tab_battery),
                 findViewById(R.id.tab_aux_battery),
                 findViewById(R.id.tab_tires),
+                findViewById(R.id.tab_climate),
                 findViewById(R.id.tab_security),
                 findViewById(R.id.tab_drive),
                 findViewById(R.id.tab_location),
                 findViewById(R.id.tab_directions)
         };
 
-        // 7 Corresponding Page Containers
+        // 9 Corresponding Page Containers
         tabPages = new View[]{
                 findViewById(R.id.page_home),
                 findViewById(R.id.page_battery),
                 findViewById(R.id.page_aux_battery),
                 findViewById(R.id.page_tires),
+                findViewById(R.id.page_climate),
                 findViewById(R.id.page_security),
                 findViewById(R.id.page_drive),
                 findViewById(R.id.page_location),
@@ -391,6 +424,7 @@ public final class MainActivity extends Activity {
         tvChargePower = findViewById(R.id.tv_charge_power);
         tvBatteryCapacity = findViewById(R.id.tv_battery_capacity);
         tvLastChargeKwh = findViewById(R.id.tv_last_charge_kwh);
+        tvBatteryDiagnostics = findViewById(R.id.tv_battery_diagnostics);
 
         // Page 2: 12V Akü & Sistem
         tv12vSoc = findViewById(R.id.tv_12v_soc);
@@ -402,6 +436,7 @@ public final class MainActivity extends Activity {
         tvTpFR = findViewById(R.id.tv_tp_fr);
         tvTpRL = findViewById(R.id.tv_tp_rl);
         tvTpRR = findViewById(R.id.tv_tp_rr);
+        tvTpmsSensorStatus = findViewById(R.id.tv_tpms_sensor_status);
 
         // Page 4: İklimlendirme / HVAC
         tvCabinTemp = findViewById(R.id.tv_cabin_temp);
@@ -419,6 +454,12 @@ public final class MainActivity extends Activity {
         btnDoorToggle = findViewById(R.id.btn_door_toggle);
         tvTrunkStatus = findViewById(R.id.tv_trunk_status);
         btnTrunkToggle = findViewById(R.id.btn_trunk_toggle);
+        tvSecFrontDoors = findViewById(R.id.tv_sec_front_doors);
+        tvSecRearDoors = findViewById(R.id.tv_sec_rear_doors);
+        tvSecApertures = findViewById(R.id.tv_sec_apertures);
+        tvSecWindows = findViewById(R.id.tv_sec_windows);
+        tvSecBleCapabilities = findViewById(R.id.tv_sec_ble_capabilities);
+        tvSecVehicleWarnings = findViewById(R.id.tv_sec_vehicle_warnings);
         tvPhoneKeyBadge = findViewById(R.id.tv_phone_key_badge);
         tvPhoneKeyInfo = findViewById(R.id.tv_phone_key_info);
         btnCopyKeyToWatch = findViewById(R.id.btn_copy_key_to_watch);
@@ -436,6 +477,10 @@ public final class MainActivity extends Activity {
         btnTripCurrent = findViewById(R.id.btn_trip_current);
         btnTripCharge = findViewById(R.id.btn_trip_charge);
         btnTripMy = findViewById(R.id.btn_trip_my);
+        View btnOpenTripHistory = findViewById(R.id.btn_open_trip_history);
+        if (btnOpenTripHistory != null) {
+            btnOpenTripHistory.setOnClickListener(v -> startActivity(new Intent(this, TripHistoryActivity.class)));
+        }
 
         // Page 7: Konum & Park
         tvParkAddress = findViewById(R.id.tv_park_address);
@@ -550,11 +595,11 @@ public final class MainActivity extends Activity {
             btnManageDigitalKey.setOnClickListener(v -> showManageDigitalKeyDialog());
         }
 
-        // Remote HVAC controls are unavailable until the vehicle exposes a supported command API.
-        btnTempMinus.setEnabled(false);
-        btnTempPlus.setEnabled(false);
-        btnClimateToggle.setEnabled(false);
-        btnDefrost.setEnabled(false);
+        // Remote HVAC controls via Togg TVA gRPC service (tva-api.togg.cloud:9443).
+        btnTempMinus.setOnClickListener(v -> adjustTargetTemperature(-ClimateControlStatus.STEP_C));
+        btnTempPlus.setOnClickListener(v -> adjustTargetTemperature(ClimateControlStatus.STEP_C));
+        btnClimateToggle.setOnClickListener(v -> toggleClimate());
+        btnDefrost.setOnClickListener(v -> toggleDefrost());
         updateClimateUi();
 
         // Page 7: Walk to Car Map Navigation
@@ -647,9 +692,9 @@ public final class MainActivity extends Activity {
     private void renderQuickActionsBar() {
         if (llQuickActionsRow == null) return;
         llQuickActionsRow.removeAllViews();
-        String[] keys = {"lock", "trunk"};
-        String[] labels = {"Kap\u0131 Kilidi", "Bagaj"};
-        int[] icons = {R.drawable.ic_lock_glass, R.drawable.ic_trunk_glass};
+        String[] keys = {"lock", "trunk", "climate"};
+        String[] labels = {"Kap\u0131 Kilidi", "Bagaj", "Klima"};
+        int[] icons = {R.drawable.ic_lock_glass, R.drawable.ic_trunk_glass, R.drawable.ic_climate_glass};
         String[] actions = storage.getQuickActionsOrder().split(",");
         for (String raw : actions) {
             String act = raw.trim().toLowerCase(Locale.ROOT);
@@ -710,8 +755,8 @@ public final class MainActivity extends Activity {
             case "lock": toggleDoorLock(); break;
             case "trunk": confirmAndToggleTrunk(); break;
             case "locate": openNavigationToCar(); break;
-            case "climate": case "defrost":
-                Toast.makeText(this, "İklimlendirme kontrolü araçta henüz etkin değil.", Toast.LENGTH_SHORT).show(); break;
+            case "climate": toggleClimate(); break;
+            case "defrost": toggleDefrost(); break;
             case "headlights": case "drive_mode":
                 Toast.makeText(this, "Bu araç kontrolü henüz etkin değil.", Toast.LENGTH_SHORT).show(); break;
             default: Toast.makeText(this, "Desteklenmeyen araç işlemi.", Toast.LENGTH_SHORT).show(); break;
@@ -719,8 +764,8 @@ public final class MainActivity extends Activity {
     }
 
     private void showQuickActionsCustomizerDialog() {
-        final String[] keys = {"lock", "trunk"};
-        final String[] labels = {"Kap\u0131 Kilidi \uD83D\uDD12", "Bagaj \uD83D\uDE97"};
+        final String[] keys = {"lock", "trunk", "climate"};
+        final String[] labels = {"Kap\u0131 Kilidi \uD83D\uDD12", "Bagaj \uD83D\uDE97", "Klima \u2744\uFE0F"};
         Set<String> selected = new HashSet<>(Arrays.asList(storage.getQuickActionsOrder().split(",")));
         boolean[] checked = new boolean[keys.length];
         for (int i = 0; i < keys.length; i++) checked[i] = selected.contains(keys[i]);
@@ -746,6 +791,7 @@ public final class MainActivity extends Activity {
         Map<String, String> nameMap = new LinkedHashMap<>();
         nameMap.put("lock", " Kapı Kilidi");
         nameMap.put("trunk", " Bagaj Kapağı");
+        nameMap.put("climate", " Uzaktan Klima");
 
         List<ActionItem> items = new ArrayList<>();
         for (String k : currentOrder) {
@@ -890,10 +936,16 @@ public final class MainActivity extends Activity {
             currentTelemetry = updated;
             isDoorLocked = updated.isLocked;
             isTrunkOpen = updated.trunkOpen;
+            isClimateActive = updated.isClimateActive;
+            if (Double.isFinite(updated.targetHvacCelsius) && updated.targetHvacCelsius >= 15.0) {
+                currentTargetTemp = ClimateControlStatus.clampTemperature(updated.targetHvacCelsius);
+            }
             dbHelper.insert(updated);
             storage.saveActiveTelemetry(updated);
             updateDoorUi();
             updateTrunkUi();
+            updateClimateUi();
+            updateSecurityTelemetryUi(updated, storage != null && storage.isDemoMode());
             updateEmotorCard();
             updateHeroCarVisual();
             renderQuickActionsBar();
@@ -1084,31 +1136,198 @@ public final class MainActivity extends Activity {
     }
 
     private void adjustTargetTemperature(double delta) {
-        Toast.makeText(this, "İklimlendirme kontrolü araçta henüz etkin değil.", Toast.LENGTH_SHORT).show();
+        if (climateCommandPending) return;
+        currentTargetTemp = ClimateControlStatus.stepTemperature(currentTargetTemp, delta);
+        storage.setClimateTargetTemp(currentTargetTemp);
+        if (tvTargetHvac != null) tvTargetHvac.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+        if (tvControlTargetTemp != null) tvControlTargetTemp.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+        updateClimateUi();
+        renderHomeCards();
+        if (isClimateActive) {
+            climateStatusDetail = String.format(Locale.US, "Yeni hedef: %.1f°C (Uygulamak için butona dokunun)", currentTargetTemp);
+            updateClimateUi();
+        }
     }
 
     private void toggleClimate() {
-        Toast.makeText(this, "İklimlendirme kontrolü araçta henüz etkin değil.", Toast.LENGTH_SHORT).show();
+        if (climateCommandPending) {
+            Toast.makeText(this, "İklimlendirme komutu gönderiliyor, lütfen bekleyin...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!storage.isDemoMode() && (!storage.hasValidToken() || storage.isDemoVin())) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Uzaktan İklimlendirme")
+                    .setMessage("Uzaktan iklimlendirme için Togg ID ile giriş yapın ve aracınızın gerçek 17 haneli VIN numarasını kaydedin.")
+                    .setPositiveButton(storage.hasValidToken() ? "VIN Gir" : "Togg ID Girişi",
+                            (d, w) -> { if (storage.hasValidToken()) showVinInputDialog(null); else launchToggLogin(); })
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show();
+            return;
+        }
+        boolean targetChangedWhileActive = isClimateActive && currentTelemetry != null
+                && Double.isFinite(currentTelemetry.targetHvacCelsius)
+                && Math.abs(currentTargetTemp - currentTelemetry.targetHvacCelsius) >= 0.25;
+        if (targetChangedWhileActive) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Uzaktan İklimlendirme")
+                    .setItems(new String[]{
+                            String.format(Locale.US, "Sıcaklığı %.1f°C olarak güncelle", currentTargetTemp),
+                            "İklimlendirmeyi Kapat"
+                    }, (d, which) -> sendClimateCommand(which == 0, currentTargetTemp))
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show();
+            return;
+        }
+        final boolean targetActivate = !isClimateActive;
+        String title = targetActivate ? "İklimlendirmeyi Başlat" : "İklimlendirmeyi Kapat";
+        String msg = targetActivate
+                ? String.format(Locale.US, "Aracın kabin iklimlendirmesi %.1f°C hedef sıcaklıkla başlatılsın mı?\n\n• Etkinleştikten sonra %d dakika boyunca açık kalır.\n• Uyku modundaki aracın uyanması 1-2 dakika sürebilir.",
+                        currentTargetTemp, ClimateControlStatus.RUNTIME_MINUTES)
+                : "Uzaktan iklimlendirme kapatılsın mı?";
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton(targetActivate ? "Başlat" : "Kapat", (d, w) -> sendClimateCommand(targetActivate, currentTargetTemp))
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show();
+    }
+
+    private void sendClimateCommand(final boolean activate, final double targetCelsius) {
+        if (climateClient == null) climateClient = new TvaClimateGrpcClient(storage);
+        climateCommandPending = true;
+        climateStatusDetail = activate ? "Başlatma komutu gönderiliyor..." : "Kapatma komutu gönderiliyor...";
+        updateClimateUi();
+        climateClient.sendCommand(activate, targetCelsius, new TvaClimateGrpcClient.CommandCallback() {
+            @Override
+            public void onSuccess(ClimateControlStatus status, String message, boolean isLive) {
+                runOnUiThread(() -> applyClimateResult(status, message, false));
+            }
+
+            @Override
+            public void onAccepted(ClimateControlStatus optimisticStatus, String message) {
+                runOnUiThread(() -> applyClimateResult(optimisticStatus, message, true));
+            }
+
+            @Override
+            public void onError(String message) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    climateCommandPending = false;
+                    climateStatusDetail = "";
+                    updateClimateUi();
+                    Toast.makeText(MainActivity.this, AppLog.userMessage(MainActivity.this, "CLIMATE", message,
+                            "İklimlendirme komutu tamamlanamadı."), Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void applyClimateResult(ClimateControlStatus status, String message, boolean pendingWakeup) {
+        if (isFinishing() || isDestroyed()) return;
+        climateCommandPending = false;
+        if (status != null) {
+            isClimateActive = status.active;
+            currentTargetTemp = status.targetOrDefault(currentTargetTemp);
+            storage.setClimateTargetTemp(currentTargetTemp);
+            if (currentTelemetry != null) {
+                currentTelemetry = currentTelemetry.withClimate(currentTargetTemp, isClimateActive, isDefrostActive);
+                storage.saveActiveTelemetry(currentTelemetry);
+                dbHelper.insert(currentTelemetry);
+                ToggAppWidgetProvider.updateAllWidgets(this);
+                WearSyncManager.syncTelemetry(this, currentTelemetry);
+            }
+        }
+        climateStatusDetail = pendingWakeup
+                ? (isClimateActive ? "Sunucu kabul etti · Araç uyanıyor" : "Kapatma iletildi · Araç onayı bekleniyor")
+                : "";
+        if (tvTargetHvac != null) tvTargetHvac.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+        if (tvControlTargetTemp != null) tvControlTargetTemp.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+        updateClimateUi();
+        renderHomeCards();
+        renderQuickActionsBar();
+        Toast.makeText(this, AppLog.userMessage(this, "CLIMATE", message, "İklimlendirme durumu güncellendi."), Toast.LENGTH_LONG).show();
+    }
+
+    private void refreshClimateStatus() {
+        if (climateClient == null) climateClient = new TvaClimateGrpcClient(storage);
+        climateClient.fetchStatus(new TvaClimateGrpcClient.StatusCallback() {
+            @Override
+            public void onSuccess(ClimateControlStatus status, boolean isLive) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || status == null) return;
+                    isClimateActive = status.active;
+                    if (status.hasTemperature) {
+                        currentTargetTemp = status.targetTemperatureCelsius;
+                    }
+                    climateStatusDetail = "";
+                    if (currentTelemetry != null) {
+                        currentTelemetry = currentTelemetry.withClimate(currentTargetTemp, isClimateActive, currentTelemetry.isDefrostActive);
+                        storage.saveActiveTelemetry(currentTelemetry);
+                    }
+                    if (tvTargetHvac != null) tvTargetHvac.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+                    if (tvControlTargetTemp != null) tvControlTargetTemp.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+                    updateClimateUi();
+                    renderHomeCards();
+                });
+            }
+
+            @Override
+            public void onError(String message) {
+                AppLog.event(MainActivity.this, "CLIMATE", "STATUS_FETCH_SKIPPED " + message);
+            }
+        });
     }
 
     private void toggleDefrost() {
-        Toast.makeText(this, "Buğu çözme kontrolü araçta henüz etkin değil.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Buğu çözme alanı Togg TVA uzaktan iklimlendirme protokolünde (HvacInfo) bulunmuyor.", Toast.LENGTH_LONG).show();
     }
 
     private void updateClimateUi() {
+        boolean targetChangedWhileActive = isClimateActive && currentTelemetry != null
+                && Double.isFinite(currentTelemetry.targetHvacCelsius)
+                && Math.abs(currentTargetTemp - currentTelemetry.targetHvacCelsius) >= 0.25;
         if (tvClimateStatus != null) {
-            tvClimateStatus.setText("Araç kontrolü şu an etkin değil");
-            tvClimateStatus.setTextColor(getColor(R.color.text_muted));
+            if (climateCommandPending) {
+                tvClimateStatus.setText(climateStatusDetail.isEmpty() ? "Komut gönderiliyor..." : climateStatusDetail);
+                tvClimateStatus.setTextColor(getColor(R.color.status_amber));
+            } else if (!climateStatusDetail.isEmpty()) {
+                tvClimateStatus.setText(climateStatusDetail);
+                tvClimateStatus.setTextColor(getColor(R.color.status_amber));
+            } else if (isClimateActive) {
+                tvClimateStatus.setText(String.format(Locale.US, "%s (%.1f°C)", getString(R.string.climate_running), currentTargetTemp));
+                tvClimateStatus.setTextColor(getColor(R.color.status_green));
+            } else {
+                tvClimateStatus.setText(R.string.climate_off);
+                tvClimateStatus.setTextColor(getColor(R.color.text_muted));
+            }
         }
-        if (btnClimateToggle != null) { btnClimateToggle.setText("Şimdilik devre dışı"); btnClimateToggle.setEnabled(false); }
-        if (btnDefrost != null) { btnDefrost.setEnabled(false); btnDefrost.setTextColor(getColor(R.color.text_muted)); }
-        if (btnTempMinus != null) btnTempMinus.setEnabled(false);
-        if (btnTempPlus != null) btnTempPlus.setEnabled(false);
+        if (btnClimateToggle != null) {
+            btnClimateToggle.setEnabled(!climateCommandPending);
+            if (climateCommandPending) {
+                btnClimateToggle.setText("Gönderiliyor...");
+            } else if (targetChangedWhileActive) {
+                btnClimateToggle.setText(String.format(Locale.US, "%.1f°C Uygula / Kapat", currentTargetTemp));
+            } else {
+                btnClimateToggle.setText(isClimateActive ? R.string.action_stop_climate : R.string.action_start_climate);
+            }
+        }
+        if (btnDefrost != null) {
+            btnDefrost.setEnabled(true);
+            btnDefrost.setAlpha(0.6f);
+            btnDefrost.setTextColor(getColor(R.color.text_muted));
+        }
+        if (btnTempMinus != null) {
+            btnTempMinus.setEnabled(!climateCommandPending && currentTargetTemp > ClimateControlStatus.MIN_TEMP_C + 0.01);
+        }
+        if (btnTempPlus != null) {
+            btnTempPlus.setEnabled(!climateCommandPending && currentTargetTemp < ClimateControlStatus.MAX_TEMP_C - 0.01);
+        }
     }
 
     private void refreshTelemetry() {
         swipeRefresh.setRefreshing(true);
         tvSyncStatus.setText("GÜNCELLENİYOR...");
+        refreshClimateStatus();
 
         apiClient.fetchTelemetry(new TvaApiClient.TelemetryCallback() {
             @Override
@@ -1206,6 +1425,18 @@ public final class MainActivity extends Activity {
         if (tvLastChargeKwh != null) {
             tvLastChargeKwh.setText(String.format("+%.1f kWh", t.lastChargeEnergyKwh));
         }
+        if (tvBatteryDiagnostics != null) {
+            List<String> battInfo = new ArrayList<>();
+            if (Double.isFinite(t.batteryTempCelsius)) {
+                battInfo.add(String.format(Locale.US, "Batarya Sıcaklığı: %.1f°C", t.batteryTempCelsius));
+            }
+            if (t.batteryCycleCount >= 0) {
+                battInfo.add("Şarj Çevrimi: " + t.batteryCycleCount);
+            }
+            tvBatteryDiagnostics.setText(battInfo.isEmpty()
+                    ? "Batarya sıcaklığı / çevrim sayısı: Bulut yanıtında bildirilmedi"
+                    : String.join("  •  ", battInfo));
+        }
 
         // 2. 12V Akü & Sistem
         tv12vSoc.setText("%" + t.lowVoltage12vPercent);
@@ -1223,17 +1454,23 @@ public final class MainActivity extends Activity {
         }
 
         // 3. Lastikler & TPMS (PSI olarak gösterim)
-        tvTpFL.setText(String.format(Locale.US, "%.1f psi • %d°C", t.getTirePressurePsiFL(), t.tireTempFL));
-        tvTpFR.setText(String.format(Locale.US, "%.1f psi • %d°C", t.getTirePressurePsiFR(), t.tireTempFR));
-        tvTpRL.setText(String.format(Locale.US, "%.1f psi • %d°C", t.getTirePressurePsiRL(), t.tireTempRL));
-        tvTpRR.setText(String.format(Locale.US, "%.1f psi • %d°C", t.getTirePressurePsiRR(), t.tireTempRR));
+        tvTpFL.setText(formatWheelPressureAndTemp(t.getTirePressurePsiFL(), t.tireTempFL));
+        tvTpFR.setText(formatWheelPressureAndTemp(t.getTirePressurePsiFR(), t.tireTempFR));
+        tvTpRL.setText(formatWheelPressureAndTemp(t.getTirePressurePsiRL(), t.tireTempRL));
+        tvTpRR.setText(formatWheelPressureAndTemp(t.getTirePressurePsiRR(), t.tireTempRR));
+        if (tvTpmsSensorStatus != null) {
+            tvTpmsSensorStatus.setText(t.tpmsSensorOk ? getString(R.string.tpms_sensor_ok) : "⚠︎ TPMS Sensör Hatası Algılandı");
+            tvTpmsSensorStatus.setTextColor(getColor(t.tpmsSensorOk ? R.color.status_green : R.color.status_red));
+        }
 
         // 4. İklimlendirme / HVAC
-        tvCabinTemp.setText(String.format("%.1f°C", t.cabinTempCelsius));
-        currentTargetTemp = t.targetHvacCelsius > 10 ? t.targetHvacCelsius : 21.5;
-        tvTargetHvac.setText(String.format("%.1f°C", currentTargetTemp));
-        tvControlTargetTemp.setText(String.format("%.1f°C", currentTargetTemp));
-        tvOutdoorTemp.setText(String.format("%.1f°C", t.outdoorTempCelsius));
+        tvCabinTemp.setText(Double.isFinite(t.cabinTempCelsius) ? String.format(Locale.US, "%.1f°C", t.cabinTempCelsius) : "—");
+        currentTargetTemp = Double.isFinite(t.targetHvacCelsius) && t.targetHvacCelsius >= 15.0
+                ? ClimateControlStatus.clampTemperature(t.targetHvacCelsius)
+                : storage.getClimateTargetTemp();
+        tvTargetHvac.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+        tvControlTargetTemp.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+        tvOutdoorTemp.setText(Double.isFinite(t.outdoorTempCelsius) ? String.format(Locale.US, "%.1f°C", t.outdoorTempCelsius) : "—");
 
         isClimateActive = t.isClimateActive;
         isDefrostActive = t.isDefrostActive;
@@ -1244,6 +1481,7 @@ public final class MainActivity extends Activity {
         isTrunkOpen = t.trunkOpen;
         updateDoorUi();
         updateTrunkUi();
+        updateSecurityTelemetryUi(t, isDemo);
 
         // 6. Sürüş İstatistikleri
         if (tvDriveMode != null) {
@@ -1291,9 +1529,15 @@ public final class MainActivity extends Activity {
                     if (isDoorLocked) executeDigitalKeyAction("unlock");
                     break;
                 case "climate_start":
+                    selectTab(TAB_CLIMATE);
+                    sendClimateCommand(true, currentTargetTemp);
+                    break;
                 case "climate_stop":
+                    selectTab(TAB_CLIMATE);
+                    sendClimateCommand(false, currentTargetTemp);
+                    break;
                 case "defrost":
-                    Toast.makeText(this, "İklimlendirme kontrolü araçta henüz etkin değil.", Toast.LENGTH_SHORT).show();
+                    toggleDefrost();
                     break;
                 case "trunk":
                     confirmAndToggleTrunk();
@@ -1383,7 +1627,7 @@ public final class MainActivity extends Activity {
             WearSyncManager.syncDigitalKey(this, key);
             renderDigitalKeyCard();
             renderHomeCards();
-            selectTab(4); // Switch to Security tab
+            selectTab(TAB_SECURITY); // Switch to Security tab
             Toast.makeText(this, "Davet kaydedildi; araç anahtarı aktivasyonu bekleniyor.", Toast.LENGTH_LONG).show();
         });
 
@@ -1681,6 +1925,11 @@ public final class MainActivity extends Activity {
         VehicleTelemetry t = currentTelemetry;
         if (t == null) return;
 
+        View alertBanner = buildSecurityOrWarningBanner(t);
+        if (alertBanner != null) {
+            homeCardsContainer.addView(alertBanner);
+        }
+
         android.content.res.Configuration config = getResources().getConfiguration();
         int columns = config.screenWidthDp >= 380 && config.fontScale <= 1.25f ? 2 : 1;
         for (List<String> keys : com.togg.companion.core.HomeCardLayout.rows(storage.getHomeCardsOrder(), storage.getHomeCardsVisible(), columns)) {
@@ -1826,7 +2075,7 @@ public final class MainActivity extends Activity {
                 statusTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 card.addView(statusTv);
 
-                card.setOnClickListener(v -> selectTab(1));
+                card.setOnClickListener(v -> selectTab(TAB_BATTERY));
                 return card;
             }
             case CARD_12V: {
@@ -1860,7 +2109,7 @@ public final class MainActivity extends Activity {
                 statusTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 card.addView(statusTv);
 
-                card.setOnClickListener(v -> selectTab(2));
+                card.setOnClickListener(v -> selectTab(TAB_AUX_BATTERY));
                 return card;
             }
             case CARD_CLIMATE: {
@@ -1876,7 +2125,8 @@ public final class MainActivity extends Activity {
                 card.addView(targetTv);
 
                 TextView cabinTv = new TextView(this);
-                cabinTv.setText(String.format(Locale.US, "Kabin: %.1f°C", t.cabinTempCelsius));
+                cabinTv.setText(Double.isFinite(t.cabinTempCelsius)
+                        ? String.format(Locale.US, "Kabin: %.1f°C", t.cabinTempCelsius) : "Kabin: —");
                 cabinTv.setTextColor(getColor(R.color.accent_togg));
                 cabinTv.setTextSize(16);
                 cabinTv.setTypeface(null, Typeface.BOLD);
@@ -1886,7 +2136,8 @@ public final class MainActivity extends Activity {
                 card.addView(cabinTv);
 
                 TextView outdoorTv = new TextView(this);
-                outdoorTv.setText(String.format(Locale.US, "Dış Ortam: %.1f°C", t.outdoorTempCelsius));
+                outdoorTv.setText(Double.isFinite(t.outdoorTempCelsius)
+                        ? String.format(Locale.US, "Dış Ortam: %.1f°C", t.outdoorTempCelsius) : "Dış Ortam: —");
                 outdoorTv.setTextColor(getColor(R.color.text_muted));
                 outdoorTv.setTextSize(13);
                 outdoorTv.setPadding(0, dpToPx(4), 0, 0);
@@ -1894,7 +2145,7 @@ public final class MainActivity extends Activity {
                 outdoorTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 card.addView(outdoorTv);
 
-                card.setOnClickListener(v -> selectTab(6));
+                card.setOnClickListener(v -> selectTab(TAB_CLIMATE));
                 return card;
             }
             case CARD_DRIVE: {
@@ -1932,7 +2183,7 @@ public final class MainActivity extends Activity {
                 statsTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 card.addView(statsTv);
 
-                card.setOnClickListener(v -> selectTab(5));
+                card.setOnClickListener(v -> selectTab(TAB_DRIVE));
                 return card;
             }
             case CARD_CONTROLS: {
@@ -2019,7 +2270,7 @@ public final class MainActivity extends Activity {
                 emotorBtn.setOnClickListener(v -> toggleReadyToDrive());
                 card.addView(emotorBtn);
 
-                card.setOnClickListener(v -> selectTab(4));
+                card.setOnClickListener(v -> selectTab(TAB_SECURITY));
                 return card;
             }
             case CARD_TIRES: {
@@ -2095,7 +2346,7 @@ public final class MainActivity extends Activity {
 
                 card.addView(crossContainer);
 
-                card.setOnClickListener(v -> selectTab(3));
+                card.setOnClickListener(v -> selectTab(TAB_TIRES));
                 return card;
             }
         }
@@ -2321,7 +2572,7 @@ public final class MainActivity extends Activity {
         box.addView(valTv);
 
         TextView tempTv = new TextView(this);
-        tempTv.setText(temp + "°C");
+        tempTv.setText(VehicleTelemetry.hasKnownTireTemp(temp) ? temp + "°C" : "—");
         tempTv.setTextSize(10);
         tempTv.setTextColor(getColor(R.color.text_muted));
         tempTv.setGravity(Gravity.CENTER);
@@ -2587,6 +2838,12 @@ public final class MainActivity extends Activity {
         dialogView.findViewById(R.id.btn_settings_odometer_export).setOnClickListener(v -> {
             dialogInstance.dismiss(); startActivity(new Intent(this, OdometerExportActivity.class));
         });
+        View tripHistoryBtn = dialogView.findViewById(R.id.btn_settings_trip_history);
+        if (tripHistoryBtn != null) {
+            tripHistoryBtn.setOnClickListener(v -> {
+                dialogInstance.dismiss(); startActivity(new Intent(this, TripHistoryActivity.class));
+            });
+        }
         if (abrpShortcut != null) abrpShortcut.setOnClickListener(v -> { dialogInstance.dismiss(); showAbrpSettingsDialog(); });
         if (customizeCards != null) customizeCards.setOnClickListener(v -> { dialogInstance.dismiss(); showCustomizeHomeDialog(); });
         DigitalKey savedKey = new DigitalKeyManager(this).getActiveKey();
@@ -2657,7 +2914,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showAbrpSettingsDialog() {
-        selectTab(7);
+        selectTab(TAB_DIRECTIONS);
     }
 
     private void applyThemeBeforeContent() {
@@ -2711,6 +2968,131 @@ public final class MainActivity extends Activity {
         });
         builder.setNegativeButton("İptal", null);
         builder.show();
+    }
+
+    private static String formatWheelPressureAndTemp(double psi, int tempCelsius) {
+        String psiPart = String.format(Locale.US, "%.1f psi", psi);
+        return VehicleTelemetry.hasKnownTireTemp(tempCelsius)
+                ? psiPart + " • " + tempCelsius + "°C"
+                : psiPart + " • —";
+    }
+
+    private void updateSecurityTelemetryUi(VehicleTelemetry t, boolean isDemo) {
+        if (t == null) return;
+        boolean hasBle = t.hasBleWindowTelemetry || (bleManager != null && bleManager.getSmartAccessStatus() != null);
+        if (tvSecFrontDoors != null) {
+            if (hasBle || isDemo) {
+                tvSecFrontDoors.setText("• Sol Ön / Sağ Ön Kapı: "
+                        + (t.doorOpenFL ? "AÇIK" : "Kapalı") + " / " + (t.doorOpenFR ? "AÇIK" : "Kapalı"));
+                tvSecFrontDoors.setTextColor(getColor((t.doorOpenFL || t.doorOpenFR) ? R.color.status_amber : R.color.text_primary));
+            } else {
+                tvSecFrontDoors.setText("• Sol Ön / Sağ Ön Kapı: BLE bağlı değil (Bulut kapı sensörü sağlamıyor)");
+                tvSecFrontDoors.setTextColor(getColor(R.color.text_secondary));
+            }
+        }
+        if (tvSecRearDoors != null) {
+            if (hasBle || isDemo) {
+                tvSecRearDoors.setText("• Sol Arka / Sağ Arka Kapı: "
+                        + (t.doorOpenRL ? "AÇIK" : "Kapalı") + " / " + (t.doorOpenRR ? "AÇIK" : "Kapalı"));
+                tvSecRearDoors.setTextColor(getColor((t.doorOpenRL || t.doorOpenRR) ? R.color.status_amber : R.color.text_primary));
+            } else {
+                tvSecRearDoors.setText("• Sol Arka / Sağ Arka Kapı: BLE bağlı değil (Bulut kapı sensörü sağlamıyor)");
+                tvSecRearDoors.setTextColor(getColor(R.color.text_secondary));
+            }
+        }
+        if (tvSecApertures != null) {
+            if (hasBle || isDemo) {
+                tvSecApertures.setText("• Bagaj Kapağı: " + (t.trunkOpen ? "AÇIK" : "Kapalı"));
+                tvSecApertures.setTextColor(getColor(t.trunkOpen ? R.color.status_amber : R.color.text_primary));
+            } else {
+                tvSecApertures.setText("• Bagaj Kapağı: BLE bağlı değil");
+                tvSecApertures.setTextColor(getColor(R.color.text_secondary));
+            }
+        }
+        if (tvSecWindows != null) {
+            tvSecWindows.setText("• Camlar: " + t.getOpenWindowsSummary());
+            int winColor = t.isAnyWindowOpen() ? R.color.status_amber
+                    : t.hasBleWindowTelemetry ? R.color.status_green : R.color.text_secondary;
+            tvSecWindows.setTextColor(getColor(winColor));
+        }
+        if (tvSecBleCapabilities != null) {
+            if (t.hasBleWindowTelemetry) {
+                String range = t.bleInRange ? "Menzilde" : "Menzil Dışı";
+                String power = t.blePowerState.isEmpty() ? "—" : t.blePowerState;
+                String gates = "Başlatma: " + (t.bleCanStart ? "Hazır" : "Yok")
+                        + " · Bagaj Menzili: " + (t.bleCanTrunkOpen ? "Uygun" : "Dışında")
+                        + " · Cam Kontrol Menzili: " + (t.bleCanWindowControl ? "Uygun" : "Dışında");
+                tvSecBleCapabilities.setText("• BLE Durumu: " + range + " · Güç: " + power + "\n  " + gates);
+                tvSecBleCapabilities.setTextColor(getColor(R.color.text_primary));
+            } else {
+                tvSecBleCapabilities.setText("• BLE Durumu: Cam, tekil kapı ve yakınlık verileri için araç yakınında Smart Access BLE bağlayın.");
+                tvSecBleCapabilities.setTextColor(getColor(R.color.text_secondary));
+            }
+        }
+        if (tvSecVehicleWarnings != null) {
+            List<String> warnings = new ArrayList<>();
+            if (t.brakeWarning) warnings.add("Fren Uyarısı!");
+            if (t.engineWarning) warnings.add("Motor Uyarısı!");
+            if (t.cpdDetected) warnings.add("Kabin Çocuk Varlığı (CPD) Algılandı!");
+            if (!t.tpmsSensorOk) warnings.add("TPMS Sensör Hatası");
+
+            List<String> meta = new ArrayList<>();
+            if (!t.vehicleModel.isEmpty()) meta.add(t.vehicleModel);
+            if (!t.vehicleYear.isEmpty()) meta.add(t.vehicleYear);
+            if (!t.vehicleColor.isEmpty()) meta.add(t.vehicleColor);
+            if (!t.firmwareVersion.isEmpty()) meta.add("Yazılım: " + t.firmwareVersion);
+
+            String warnText = warnings.isEmpty() ? "Uyarı Yok" : "⚠ " + String.join(", ", warnings);
+            String metaText = meta.isEmpty() ? "" : " · " + String.join(" / ", meta);
+            tvSecVehicleWarnings.setText("• Bulut Uyarı & Sürüm: " + warnText + metaText);
+            tvSecVehicleWarnings.setTextColor(getColor(warnings.isEmpty() ? R.color.text_secondary : R.color.status_red));
+        }
+    }
+
+    private View buildSecurityOrWarningBanner(VehicleTelemetry t) {
+        List<String> alerts = new ArrayList<>();
+        if (t.isAnyWindowOpen()) alerts.add(t.getOpenWindowsSummary());
+        if (t.hasBleWindowTelemetry) {
+            List<String> openDoors = new ArrayList<>();
+            if (t.doorOpenFL) openDoors.add("Sol Ön Kapı");
+            if (t.doorOpenFR) openDoors.add("Sağ Ön Kapı");
+            if (t.doorOpenRL) openDoors.add("Sol Arka Kapı");
+            if (t.doorOpenRR) openDoors.add("Sağ Arka Kapı");
+            if (t.trunkOpen) openDoors.add("Bagaj");
+            if (!openDoors.isEmpty()) alerts.add(String.join(", ", openDoors) + " Açık!");
+        }
+        if (t.cpdDetected) alerts.add("Kabin Çocuk Varlığı (CPD) Algılandı!");
+        if (t.brakeWarning) alerts.add("Fren Sistemi Uyarısı!");
+        if (t.engineWarning) alerts.add("Motor / Güç Aktarma Uyarısı!");
+        if (alerts.isEmpty()) return null;
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.card_bg);
+        card.setPadding(dpToPx(16), dpToPx(14), dpToPx(16), dpToPx(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dpToPx(12);
+        card.setLayoutParams(lp);
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> selectTab(TAB_SECURITY));
+
+        TextView title = new TextView(this);
+        title.setText("⚠ Araç Güvenlik / Sensör Bildirimi");
+        title.setTextColor(getColor((t.brakeWarning || t.engineWarning || t.cpdDetected)
+                ? R.color.status_red : R.color.status_amber));
+        title.setTextSize(13);
+        title.setTypeface(null, Typeface.BOLD);
+        card.addView(title);
+
+        TextView body = new TextView(this);
+        body.setText(String.join("\n", alerts));
+        body.setTextColor(getColor(R.color.text_primary));
+        body.setTextSize(12.5f);
+        body.setPadding(0, dpToPx(4), 0, 0);
+        card.addView(body);
+        return card;
     }
 
     private int dpToPx(int dp) {

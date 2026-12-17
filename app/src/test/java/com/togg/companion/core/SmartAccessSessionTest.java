@@ -43,6 +43,51 @@ public class SmartAccessSessionTest {
         assertEquals(0, fixture.events.keyPins);
     }
 
+    @Test public void repeatedCertificateFirstPackWaitingAfterZeroLengthAckRecoversHandshake() throws Exception {
+        // Regression test for live vehicle sequence in certificate-ack-diagnostics.txt:
+        // SAM ACKs the 2-chunk certificate with PACK_COMPLETE (0, 0), Companion asks for
+        // SAM's public key, and 96ms later SAM emits another FIRST_PACK_WAITING (0x10, 0, 0, 1).
+        Fixture fixture = new Fixture(false);
+        fixture.request(0x10, 0, 0, 0);
+        assertEquals(239, SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload().length);
+        fixture.events.clearFrames();
+        fixture.request(0x10, 1, 239, 2);
+        assertEquals(8, SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload().length);
+        fixture.events.clearFrames();
+        fixture.request(0x10, 2, 0, 0); // Real SAM zero-length certificate PACK_COMPLETE ACK
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
+
+        // SAM sends second FIRST_PACK_WAITING right after PACK_COMPLETE: must resend cert, not abort!
+        fixture.certificateAccepted();
+        fixture.events.clearFrames();
+        fixture.data(0x21, Arrays.copyOfRange(fixture.samPublicKey, 1, 65));
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 64, 0);
+        fixture.events.clearFrames();
+        byte[] samNonce = new byte[10]; Arrays.fill(samNonce, (byte) 0x31);
+        fixture.data(0x27, samNonce);
+        fixture.events.clearFrames();
+        fixture.request(0x11, 0, 0, 0);
+        fixture.events.clearFrames();
+        fixture.request(0x11, 2, 74, 0);
+        fixture.ownNonce = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0)).payload();
+        fixture.events.clearFrames();
+        fixture.finishCarProof();
+        fixture.status(101, 1, false, 3);
+        assertTrue(fixture.session.isReady());
+        assertEquals(0, fixture.events.errors.size());
+    }
+
+    @Test public void excessiveCertificateReRequestsStillBoundedAgainstInfiniteLoop() throws Exception {
+        Fixture fixture = new Fixture(false);
+        for (int i = 0; i < 3; i++) {
+            fixture.certificateAccepted();
+            fixture.events.clearFrames();
+        }
+        fixture.request(0x10, 0, 0, 0);
+        assertClosed(fixture);
+    }
+
     @Test public void commandRequiresAcknowledgmentAndFreshSignedPhysicalStatus() throws Exception {
         Fixture fixture = new Fixture(false); fixture.ready(); fixture.events.clearFrames();
         fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);

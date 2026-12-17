@@ -14,7 +14,7 @@ import java.util.Objects;
  * Smart Access bytes recovered from Trumore 2.1.25 ARM64 AOT.
  * Parsing proves structure only; the caller must verify signatures, freshness,
  * session authorization and command feedback before applying vehicle state.
- * Evidence: docs/TRUMORE_2_1_25_APK_VERIFICATION.md (AF133, AF134, AF142, AF143).
+ * Evidence: _shared/protocols/trumore-2.1.25-apk-verification.md.
  */
 public final class SmartAccessProtocol {
     public static final int HEADER_LENGTH = 8;

@@ -7,6 +7,8 @@ import java.io.Serializable;
  * Corresponds to Togg TVA telemetry structures.
  */
 public final class VehicleTelemetry implements Serializable {
+    public static final int UNKNOWN_TIRE_TEMP = Integer.MIN_VALUE;
+
     public final String vin;
     public final String plate;
 
@@ -20,6 +22,8 @@ public final class VehicleTelemetry implements Serializable {
     public final int targetChargeLimitPercent;    // e.g. 80% veya 100%
     public final double batteryTotalCapacityKwh;  // e.g. 88.5 kWh
     public final double lastChargeEnergyKwh;      // e.g. 34.2 kWh
+    public final double batteryTempCelsius;       // HV pack temperature (Double.NaN when absent)
+    public final int batteryCycleCount;           // HV charge cycle count (-1 when absent)
 
     // 2. 12V Destek Aküsü
     public final int lowVoltage12vPercent;        // 12V auxiliary battery SoC (%)
@@ -46,7 +50,7 @@ public final class VehicleTelemetry implements Serializable {
     public final int seatHeaterPassenger;         // 0 - 3
     public final boolean steeringHeaterActive;
 
-    // 5. Güvenlik, Kapılar ve Erişim
+    // 5. Güvenlik, Kapılar, Camlar ve Erişim
     public final boolean isLocked;
     public final boolean doorOpenFL;
     public final boolean doorOpenFR;
@@ -55,10 +59,29 @@ public final class VehicleTelemetry implements Serializable {
     public final boolean trunkOpen;
     public final boolean frunkOpen;
     public final boolean windowsOpen;
+    public final boolean windowOpenFL;
+    public final boolean windowOpenFR;
+    public final boolean windowOpenRL;
+    public final boolean windowOpenRR;
+    public final boolean hasBleWindowTelemetry;
     public final boolean chargePortOpen;
     public final boolean samConnected;
     public final boolean headlightsOn;
     public final boolean isReadyToDrive;
+    public final boolean bleInRange;
+    public final boolean bleCanStart;
+    public final boolean bleCanTrunkOpen;
+    public final boolean bleCanWindowControl;
+    public final String blePowerState;
+
+    // 5b. Bulut Uyarıları ve Araç Kimlik Bilgileri
+    public final boolean brakeWarning;
+    public final boolean engineWarning;
+    public final boolean cpdDetected;
+    public final String vehicleModel;
+    public final String vehicleYear;
+    public final String vehicleColor;
+    public final String firmwareVersion;
 
     // 6. Sürüş İstatistikleri
     public final long odometerKm;
@@ -163,6 +186,70 @@ public final class VehicleTelemetry implements Serializable {
                 lastChargeTrip, myTrip, headlightsOn, false);
     }
 
+    public static final class ExtraTelemetry implements Serializable {
+        public final boolean windowOpenFL;
+        public final boolean windowOpenFR;
+        public final boolean windowOpenRL;
+        public final boolean windowOpenRR;
+        public final boolean hasBleWindowTelemetry;
+        public final boolean bleInRange;
+        public final boolean bleCanStart;
+        public final boolean bleCanTrunkOpen;
+        public final boolean bleCanWindowControl;
+        public final String blePowerState;
+        public final double batteryTempCelsius;
+        public final int batteryCycleCount;
+        public final boolean brakeWarning;
+        public final boolean engineWarning;
+        public final boolean cpdDetected;
+        public final String vehicleModel;
+        public final String vehicleYear;
+        public final String vehicleColor;
+        public final String firmwareVersion;
+
+        public static final ExtraTelemetry EMPTY = new ExtraTelemetry(
+                false, false, false, false, false,
+                false, false, false, false, "",
+                Double.NaN, -1, false, false, false,
+                "", "", "", "");
+
+        public ExtraTelemetry(
+                boolean windowOpenFL, boolean windowOpenFR, boolean windowOpenRL, boolean windowOpenRR,
+                boolean hasBleWindowTelemetry, boolean bleInRange, boolean bleCanStart,
+                boolean bleCanTrunkOpen, boolean bleCanWindowControl, String blePowerState,
+                double batteryTempCelsius, int batteryCycleCount,
+                boolean brakeWarning, boolean engineWarning, boolean cpdDetected,
+                String vehicleModel, String vehicleYear, String vehicleColor, String firmwareVersion) {
+            this.windowOpenFL = windowOpenFL;
+            this.windowOpenFR = windowOpenFR;
+            this.windowOpenRL = windowOpenRL;
+            this.windowOpenRR = windowOpenRR;
+            this.hasBleWindowTelemetry = hasBleWindowTelemetry;
+            this.bleInRange = bleInRange;
+            this.bleCanStart = bleCanStart;
+            this.bleCanTrunkOpen = bleCanTrunkOpen;
+            this.bleCanWindowControl = bleCanWindowControl;
+            this.blePowerState = blePowerState != null ? blePowerState : "";
+            this.batteryTempCelsius = batteryTempCelsius;
+            this.batteryCycleCount = batteryCycleCount >= 0 ? batteryCycleCount : -1;
+            this.brakeWarning = brakeWarning;
+            this.engineWarning = engineWarning;
+            this.cpdDetected = cpdDetected;
+            this.vehicleModel = vehicleModel != null ? vehicleModel : "";
+            this.vehicleYear = vehicleYear != null ? vehicleYear : "";
+            this.vehicleColor = vehicleColor != null ? vehicleColor : "";
+            this.firmwareVersion = firmwareVersion != null ? firmwareVersion : "";
+        }
+    }
+
+    public ExtraTelemetry toExtraTelemetry() {
+        return new ExtraTelemetry(
+                windowOpenFL, windowOpenFR, windowOpenRL, windowOpenRR,
+                hasBleWindowTelemetry, bleInRange, bleCanStart, bleCanTrunkOpen, bleCanWindowControl, blePowerState,
+                batteryTempCelsius, batteryCycleCount, brakeWarning, engineWarning, cpdDetected,
+                vehicleModel, vehicleYear, vehicleColor, firmwareVersion);
+    }
+
     public VehicleTelemetry(String vin, String plate, int batterySocPercent, int estimatedRangeKm,
             boolean isCharging, double chargePowerKw, String chargeMode, int chargeRemainingMinutes,
             int targetChargeLimitPercent, double batteryTotalCapacityKwh, double lastChargeEnergyKwh,
@@ -177,6 +264,34 @@ public final class VehicleTelemetry implements Serializable {
             double lastTripAvgConsumption, int lastTripAvgSpeed, double latitude, double longitude,
             String parkAddress, int parkDurationMinutes, long timestampMillis, TripData currentTrip,
             TripData lastChargeTrip, TripData myTrip, boolean headlightsOn, boolean isReadyToDrive) {
+        this(vin, plate, batterySocPercent, estimatedRangeKm, isCharging, chargePowerKw, chargeMode,
+                chargeRemainingMinutes, targetChargeLimitPercent, batteryTotalCapacityKwh, lastChargeEnergyKwh,
+                lowVoltage12vPercent, lowVoltage12vVolts, tirePressureFL, tireTempFL, tirePressureFR, tireTempFR,
+                tirePressureRL, tireTempRL, tirePressureRR, tireTempRR, tpmsSensorOk, cabinTempCelsius,
+                targetHvacCelsius, outdoorTempCelsius, isClimateActive, isDefrostActive, seatHeaterDriver,
+                seatHeaterPassenger, steeringHeaterActive, isLocked, doorOpenFL, doorOpenFR, doorOpenRL,
+                doorOpenRR, trunkOpen, frunkOpen, windowsOpen, chargePortOpen, samConnected, odometerKm,
+                driveMode, lastTripDistanceKm, lastTripDurationMin, lastTripAvgConsumption, lastTripAvgSpeed,
+                latitude, longitude, parkAddress, parkDurationMinutes, timestampMillis, currentTrip,
+                lastChargeTrip, myTrip, headlightsOn, isReadyToDrive, ExtraTelemetry.EMPTY);
+    }
+
+    public VehicleTelemetry(String vin, String plate, int batterySocPercent, int estimatedRangeKm,
+            boolean isCharging, double chargePowerKw, String chargeMode, int chargeRemainingMinutes,
+            int targetChargeLimitPercent, double batteryTotalCapacityKwh, double lastChargeEnergyKwh,
+            int lowVoltage12vPercent, double lowVoltage12vVolts, double tirePressureFL, int tireTempFL,
+            double tirePressureFR, int tireTempFR, double tirePressureRL, int tireTempRL,
+            double tirePressureRR, int tireTempRR, boolean tpmsSensorOk, double cabinTempCelsius,
+            double targetHvacCelsius, double outdoorTempCelsius, boolean isClimateActive,
+            boolean isDefrostActive, int seatHeaterDriver, int seatHeaterPassenger, boolean steeringHeaterActive,
+            boolean isLocked, boolean doorOpenFL, boolean doorOpenFR, boolean doorOpenRL, boolean doorOpenRR,
+            boolean trunkOpen, boolean frunkOpen, boolean windowsOpen, boolean chargePortOpen, boolean samConnected,
+            long odometerKm, String driveMode, double lastTripDistanceKm, int lastTripDurationMin,
+            double lastTripAvgConsumption, int lastTripAvgSpeed, double latitude, double longitude,
+            String parkAddress, int parkDurationMinutes, long timestampMillis, TripData currentTrip,
+            TripData lastChargeTrip, TripData myTrip, boolean headlightsOn, boolean isReadyToDrive,
+            ExtraTelemetry extra) {
+        ExtraTelemetry ext = extra != null ? extra : ExtraTelemetry.EMPTY;
         this.vin = vin != null ? vin : "T10F-DEV-001";
         this.plate = plate != null ? plate : "34 TOGG 10";
         this.batterySocPercent = Math.max(0, Math.min(100, batterySocPercent));
@@ -188,6 +303,8 @@ public final class VehicleTelemetry implements Serializable {
         this.targetChargeLimitPercent = Math.max(50, Math.min(100, targetChargeLimitPercent > 0 ? targetChargeLimitPercent : 80));
         this.batteryTotalCapacityKwh = batteryTotalCapacityKwh > 0 ? batteryTotalCapacityKwh : 88.5;
         this.lastChargeEnergyKwh = Math.max(0.0, lastChargeEnergyKwh);
+        this.batteryTempCelsius = ext.batteryTempCelsius;
+        this.batteryCycleCount = ext.batteryCycleCount;
         this.lowVoltage12vPercent = Math.max(0, Math.min(100, lowVoltage12vPercent));
         this.lowVoltage12vVolts = lowVoltage12vVolts > 0 ? lowVoltage12vVolts : 13.2;
         this.tirePressureFL = tirePressureFL;
@@ -214,11 +331,30 @@ public final class VehicleTelemetry implements Serializable {
         this.doorOpenRR = doorOpenRR;
         this.trunkOpen = trunkOpen;
         this.frunkOpen = frunkOpen;
-        this.windowsOpen = windowsOpen;
+        this.windowOpenFL = ext.windowOpenFL;
+        this.windowOpenFR = ext.windowOpenFR;
+        this.windowOpenRL = ext.windowOpenRL;
+        this.windowOpenRR = ext.windowOpenRR;
+        this.hasBleWindowTelemetry = ext.hasBleWindowTelemetry;
+        this.windowsOpen = ext.hasBleWindowTelemetry
+                ? (ext.windowOpenFL || ext.windowOpenFR || ext.windowOpenRL || ext.windowOpenRR)
+                : windowsOpen;
         this.chargePortOpen = chargePortOpen;
         this.samConnected = samConnected;
         this.headlightsOn = headlightsOn;
         this.isReadyToDrive = isReadyToDrive;
+        this.bleInRange = ext.bleInRange;
+        this.bleCanStart = ext.bleCanStart;
+        this.bleCanTrunkOpen = ext.bleCanTrunkOpen;
+        this.bleCanWindowControl = ext.bleCanWindowControl;
+        this.blePowerState = ext.blePowerState;
+        this.brakeWarning = ext.brakeWarning;
+        this.engineWarning = ext.engineWarning;
+        this.cpdDetected = ext.cpdDetected;
+        this.vehicleModel = ext.vehicleModel;
+        this.vehicleYear = ext.vehicleYear;
+        this.vehicleColor = ext.vehicleColor;
+        this.firmwareVersion = ext.firmwareVersion;
         this.odometerKm = Math.max(0, odometerKm);
         this.driveMode = DriveMode.canonical(driveMode);
         this.lastTripDistanceKm = Math.max(0.0, lastTripDistanceKm);
@@ -480,6 +616,18 @@ public final class VehicleTelemetry implements Serializable {
         if (status == null) return this;
         boolean locked = status.lockState == SmartAccessProtocol.LockState.INIT_STATE
                 ? isLocked : status.lockState == SmartAccessProtocol.LockState.CLOSED;
+        boolean anyWinOpen = status.windowFrontLeft || status.windowFrontRight
+                || status.windowRearLeft || status.windowRearRight;
+        ExtraTelemetry updatedExtra = new ExtraTelemetry(
+                status.windowFrontLeft, status.windowFrontRight, status.windowRearLeft, status.windowRearRight,
+                true,
+                status.isInRange,
+                status.canStart,
+                status.canETGOpen == SmartAccessProtocol.RangeState.IN_RANGE,
+                status.canWindowOpenClose == SmartAccessProtocol.RangeState.IN_RANGE,
+                status.vehStat != null ? status.vehStat.name() : "",
+                batteryTempCelsius, batteryCycleCount, brakeWarning, engineWarning, cpdDetected,
+                vehicleModel, vehicleYear, vehicleColor, firmwareVersion);
         return new VehicleTelemetry(vin, plate, batterySocPercent, estimatedRangeKm, isCharging, chargePowerKw,
                 chargeMode, chargeRemainingMinutes, targetChargeLimitPercent, batteryTotalCapacityKwh,
                 lastChargeEnergyKwh, lowVoltage12vPercent, lowVoltage12vVolts, tirePressureFL, tireTempFL,
@@ -487,12 +635,11 @@ public final class VehicleTelemetry implements Serializable {
                 tpmsSensorOk, cabinTempCelsius, targetHvacCelsius, outdoorTempCelsius, isClimateActive,
                 isDefrostActive, seatHeaterDriver, seatHeaterPassenger, steeringHeaterActive, locked,
                 status.ajarDriver, status.ajarCoDriver, status.ajarRearLeft, status.ajarRearRight,
-                status.ajarTrunkLid, frunkOpen, status.windowFrontLeft || status.windowFrontRight
-                || status.windowRearLeft || status.windowRearRight, chargePortOpen, true,
+                status.ajarTrunkLid, frunkOpen, anyWinOpen, chargePortOpen, true,
                 odometerKm, driveMode, lastTripDistanceKm, lastTripDurationMin, lastTripAvgConsumption,
                 lastTripAvgSpeed, latitude, longitude, parkAddress, parkDurationMinutes,
                 timestampMillis, currentTrip, lastChargeTrip, myTrip, headlightsOn,
-                status.vehStat == SmartAccessProtocol.PowerState.DRIVING);
+                status.vehStat == SmartAccessProtocol.PowerState.DRIVING, updatedExtra);
     }
 
     public VehicleTelemetry withLock(boolean locked) {
@@ -511,7 +658,7 @@ public final class VehicleTelemetry implements Serializable {
                 this.lastTripDurationMin, this.lastTripAvgConsumption, this.lastTripAvgSpeed,
                 this.latitude, this.longitude, this.parkAddress, this.parkDurationMinutes,
                 this.timestampMillis, this.currentTrip, this.lastChargeTrip, this.myTrip,
-                this.headlightsOn, this.isReadyToDrive
+                this.headlightsOn, this.isReadyToDrive, toExtraTelemetry()
         );
     }
 
@@ -531,7 +678,7 @@ public final class VehicleTelemetry implements Serializable {
                 this.lastTripDurationMin, this.lastTripAvgConsumption, this.lastTripAvgSpeed,
                 this.latitude, this.longitude, this.parkAddress, this.parkDurationMinutes,
                 this.timestampMillis, this.currentTrip, this.lastChargeTrip, this.myTrip,
-                this.headlightsOn, this.isReadyToDrive
+                this.headlightsOn, this.isReadyToDrive, toExtraTelemetry()
         );
     }
 
@@ -551,7 +698,7 @@ public final class VehicleTelemetry implements Serializable {
                 this.lastTripDurationMin, this.lastTripAvgConsumption, this.lastTripAvgSpeed,
                 this.latitude, this.longitude, this.parkAddress, this.parkDurationMinutes,
                 this.timestampMillis, this.currentTrip, this.lastChargeTrip, this.myTrip,
-                this.headlightsOn, this.isReadyToDrive
+                this.headlightsOn, this.isReadyToDrive, toExtraTelemetry()
         );
     }
 
@@ -571,7 +718,7 @@ public final class VehicleTelemetry implements Serializable {
                 this.lastTripDurationMin, this.lastTripAvgConsumption, this.lastTripAvgSpeed,
                 this.latitude, this.longitude, this.parkAddress, this.parkDurationMinutes,
                 this.timestampMillis, this.currentTrip, this.lastChargeTrip, this.myTrip,
-                this.headlightsOn, this.isReadyToDrive
+                this.headlightsOn, this.isReadyToDrive, toExtraTelemetry()
         );
     }
 
@@ -591,7 +738,7 @@ public final class VehicleTelemetry implements Serializable {
                 this.lastTripDurationMin, this.lastTripAvgConsumption, this.lastTripAvgSpeed,
                 this.latitude, this.longitude, this.parkAddress, this.parkDurationMinutes,
                 this.timestampMillis, this.currentTrip, this.lastChargeTrip, this.myTrip,
-                headlights, this.isReadyToDrive
+                headlights, this.isReadyToDrive, toExtraTelemetry()
         );
     }
 
@@ -611,7 +758,7 @@ public final class VehicleTelemetry implements Serializable {
                 this.lastTripDurationMin, this.lastTripAvgConsumption, this.lastTripAvgSpeed,
                 lat, lon, address != null ? address : this.parkAddress, this.parkDurationMinutes,
                 this.timestampMillis, this.currentTrip, this.lastChargeTrip, this.myTrip,
-                this.headlightsOn, this.isReadyToDrive
+                this.headlightsOn, this.isReadyToDrive, toExtraTelemetry()
         );
     }
 
@@ -625,7 +772,7 @@ public final class VehicleTelemetry implements Serializable {
                 doorOpenFL, doorOpenFR, doorOpenRL, doorOpenRR, trunkOpen, frunkOpen, windowsOpen,
                 chargePortOpen, samConnected, odometerKm, driveMode, lastTripDistanceKm, lastTripDurationMin,
                 lastTripAvgConsumption, lastTripAvgSpeed, latitude, longitude, parkAddress, parkDurationMinutes,
-                timestampMillis, currentTrip, lastChargeTrip, myTrip, headlightsOn, ready);
+                timestampMillis, currentTrip, lastChargeTrip, myTrip, headlightsOn, ready, toExtraTelemetry());
     }
 
     public boolean is12vBatteryLow() {
@@ -638,6 +785,31 @@ public final class VehicleTelemetry implements Serializable {
 
     public boolean isAnyDoorOpen() {
         return doorOpenFL || doorOpenFR || doorOpenRL || doorOpenRR;
+    }
+
+    public boolean isAnyWindowOpen() {
+        return hasBleWindowTelemetry
+                ? (windowOpenFL || windowOpenFR || windowOpenRL || windowOpenRR)
+                : windowsOpen;
+    }
+
+    public String getOpenWindowsSummary() {
+        if (!hasBleWindowTelemetry) {
+            return windowsOpen ? "Açık (Bulut bildirimi)" : "BLE bağlı değil (Bulut cam verisi sağlamıyor)";
+        }
+        java.util.List<String> open = new java.util.ArrayList<>(4);
+        if (windowOpenFL) open.add("Sol Ön");
+        if (windowOpenFR) open.add("Sağ Ön");
+        if (windowOpenRL) open.add("Sol Arka");
+        if (windowOpenRR) open.add("Sağ Arka");
+        if (open.isEmpty()) {
+            return "4 Cam Tam Kapalı (BLE doğrulandı)";
+        }
+        return String.join(", ", open) + " Cam Açık!";
+    }
+
+    public static boolean hasKnownTireTemp(int tempCelsius) {
+        return tempCelsius > -60 && tempCelsius < 150;
     }
 
     public static double barToPsi(double bar) {

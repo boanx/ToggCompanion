@@ -1,96 +1,26 @@
-﻿# Repository Agent Contract
+# ToggCompanion — ICM Workspace Catalog
 
-## User Build Restriction
+Native Android phone (`:app`) and Samsung Galaxy Watch Wear OS (`:wear`) companion ecosystem for Togg T10X/T10F vehicles, mapped as an ICM **System Map** over a standard multi-module Gradle codebase.
 
-User instruction recorded on 12 October 2026: do not compile, assemble, package,
-rebuild, or regenerate APKs until the user explicitly requests a build. Ordinary
-edits, continuation requests and GitHub commit/push requests do not revoke this
-restriction. Keep only the latest deliverable APK outside the local `obsolete/`
-archive. This instruction takes precedence over routine build recommendations.
-Current source/build status: `docs/PROJECT_STATUS_2026_10_12.md`.
+## Where things live
 
-All agents working in this repository must follow:
+| Path | Role | What it holds |
+|---|---|---|
+| [map/AGENTS.md](map/AGENTS.md) | System map (L0) | Edit graph: code nouns (`objects/`), runtime flows (`processes/`), and change waterfalls (`effects/`) |
+| [_shared/CONTEXT.md](_shared/CONTEXT.md) | Factory reference | Transport invariants, OLED design, Trumore APK protocol evidence, feature specs, and release records |
+| `app/` | Source of truth | Phone Android app (`com.togg.companion`, Java 17, `minSdk 26` / `compileSdk 36`) |
+| `wear/` | Source of truth | Wear OS watch app & Tile (`com.togg.companion`, namespace `com.togg.companion.wear`, `minSdk 30`) |
+| `_tools/` | ICM scripts | `links.py` (link/input audit), `index.py` (`_index.md` generator), `viz.py` (interactive graph) |
+| `_archive/` | Archive | Superseded historical documents kept out of active context |
 
-- `docs/KB_PROTOCOL.md`
-- `docs/KB_INDEX.md`
+> **Why `:app` and `:wear` are unnumbered:** Android Gradle requires standard module roots (`settings.gradle.kts` includes `:app` and `:wear`); `map/` indexes them without moving source files.
 
-## Knowledge Base Selection
+## Route by task
 
-Mimari iletişim kanalları, geçmiş hatalar ve agent çalışma önerileri için [docs/ENGINEERING_LEARNINGS_AND_AGENT_GUIDE.md](docs/ENGINEERING_LEARNINGS_AND_AGENT_GUIDE.md) rehberini de inceleyin. Rehber, bu sözleşme ve KB protokolünün yerine geçmez.
-
-Before using feature knowledge:
-
-1. Read `docs/KB_INDEX.md`.
-2. Select the smallest relevant KB context.
-3. Prefer exactly one primary KB.
-4. Add secondary KBs only when the index documents a relevant boundary.
-5. Never load every KB folder by default.
-6. For each selected KB:
-   - read `IDMAP.md` first;
-   - use `KG.adj` to identify the relevant neighborhood;
-   - retrieve only matching atomic facts from `FACTS.jsonl`.
-7. Cite implementation evidence using AF IDs and F IDs.
-8. Never invent undocumented repository behavior.
-
-If evidence is insufficient, report:
-
-MISSING: <required fact>
-
-If evidence conflicts, report:
-
-CONFLICT: <conflicting AF IDs>
-
-If routing is inadequate, report:
-
-MISSING_INDEX_ROUTE: <missing or misleading route>
-
-RECOMMENDED_INDEX_UPDATE: <required index change>
-
-## Implementation Rules
-
-When repository behavior changes:
-
-- make the smallest implementation change necessary;
-- do not rewrite unrelated code;
-- preserve existing KB IDs;
-- never renumber existing IDs;
-- update the relevant KB when represented behavior changes;
-- update `docs/KB_INDEX.md` when routing or scope changes;
-- run applicable tests;
-- run the KB validation commands from `docs/KB_PROTOCOL.md` whenever KB files change.
-
-If an existing fact becomes incorrect, follow the corrective-fact policy in
-`docs/KB_PROTOCOL.md`. Do not silently rewrite history.
-
-## Repository Infrastructure Exception
-
-Repository-meta work such as:
-
-- `.gitignore`
-- `AGENTS.md`
-- `.agents/`
-- MCP configuration
-- KB infrastructure
-- documentation infrastructure
-
-does not require a feature KB route unless the change also defines or alters
-application behavior.
-
-## Completion Report
-
-Implementation work must finish with:
-
-STATUS:
-FILES_CHANGED:
-IMPLEMENTATION:
-TESTS_RUN:
-TEST_RESULTS:
-KB_CHANGED:
-NEW_IDS:
-NEW_AF_IDS:
-INDEX_UPDATE:
-EVIDENCE_USED:
-MISSING:
-CONFLICT:
-NOTES:
-
+| If you need to... | Open first | Then |
+|---|---|---|
+| Understand a class, feature, or what a code change hits | [map/AGENTS.md](map/AGENTS.md) | [map/effects/CONTEXT.md](map/effects/CONTEXT.md) or the target cluster `_index.md` |
+| Check transport boundaries (BLE vs. TVA Cloud vs. Trumore Bridge) | [_shared/architecture/channels-and-invariants.md](_shared/architecture/channels-and-invariants.md) | Relevant protocol doc in [_shared/protocols/_index.md](_shared/protocols/_index.md) |
+| Run unit tests, lint, or verify Wear OS pairing boundaries | [_shared/setup-and-verification.md](_shared/setup-and-verification.md) | Run `./gradlew testDebugUnitTest` |
+| Check current release deliverables and known hardware limits | [_shared/releases/release-1.1-2026-11-18.md](_shared/releases/release-1.1-2026-11-18.md) | [README.md](README.md) |
+| Validate markdown links and regenerate shelf indexes | `_tools/links.py` and `_tools/index.py` | Fix any broken relative link before finishing |

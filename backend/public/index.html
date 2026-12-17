@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Togg Asistan · Yolculuk Geçmişi ve Verimlilik</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <h1>Yolculuk Geçmişi ve Verimlilik</h1>
+          <p class="subtitle">Togg Asistan · Bağımsız Salt Okunur Analiz Paneli</p>
+        </div>
+      </div>
+      <div id="header-actions" class="header-actions hidden">
+        <span id="provider-badge" class="pill pill-muted">Kaynak: —</span>
+        <button id="btn-refresh" type="button" class="btn btn-outline">Yenile</button>
+        <button id="btn-logout" type="button" class="btn btn-ghost">Anahtarı Temizle</button>
+      </div>
+    </header>
+
+    <!-- Kimlik Doğrulama Kapısı -->
+    <section id="auth-panel" class="card auth-card">
+      <h2>API Kimlik Doğrulaması Gerekli</h2>
+      <p class="muted">
+        Yolculuk kayıtlarına ve verimlilik puanlarına erişmek için sunucunuzun salt okunur
+        <code>TRIP_API_TOKEN</code> erişim anahtarını girin. Anahtar yalnızca bu tarayıcı sekmesinde tutulur.
+      </p>
+      <form id="auth-form" class="auth-form">
+        <label for="api-token-input">API Erişim Anahtarı</label>
+        <input
+          id="api-token-input"
+          type="password"
+          autocomplete="off"
+          placeholder="Salt okunur sunucu erişim anahtarı"
+          required
+        />
+        <div id="auth-error" class="error-banner hidden"></div>
+        <button type="submit" class="btn btn-primary">Bağlan ve Yolculukları Yükle</button>
+      </form>
+    </section>
+
+    <!-- Ana İçerik: Yolculuk Listesi + Seçili Yolculuk Detayı -->
+    <main id="dashboard-panel" class="dashboard-grid hidden">
+      <section class="card list-panel">
+        <div class="panel-header">
+          <h2>Yolculuk Listesi</h2>
+          <span id="trip-count-badge" class="pill pill-accent">0 kayıt</span>
+        </div>
+        <div id="poller-summary" class="poller-summary muted">Durum yükleniyor...</div>
+        <div id="trip-list" class="trip-list" role="listbox" aria-label="Tamamlanan yolculuklar"></div>
+      </section>
+
+      <section class="card detail-panel">
+        <div id="detail-empty" class="empty-state">
+          Ayrıntıları ve verimlilik analizini görüntülemek için listeden bir yolculuk seçin.
+        </div>
+
+        <div id="detail-content" class="hidden">
+          <div class="detail-header">
+            <div>
+              <h2 id="detail-date">—</h2>
+              <p id="detail-meta" class="muted">—</p>
+            </div>
+            <div class="score-hero">
+              <span class="score-caption">Verimlilik Puanı</span>
+              <strong id="detail-score" class="score-value">—</strong>
+              <span id="detail-status-pill" class="pill">—</span>
+            </div>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-tile">
+              <span class="metric-label">Süre ve Mesafe</span>
+              <strong id="detail-duration-distance">—</strong>
+              <small id="detail-speed" class="muted">—</small>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Gerçekleşen Tüketim</span>
+              <strong id="detail-actual-cons">—</strong>
+              <small class="muted">Araç özeti (kWh/100 km)</small>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Beklenen Tüketim</span>
+              <strong id="detail-expected-cons">—</strong>
+              <small id="detail-residual" class="muted">—</small>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Sıcaklık Koşulları</span>
+              <strong id="detail-temps">—</strong>
+              <small id="detail-cabin-temps" class="muted">—</small>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h3>İklimlendirme (HVAC) Özeti</h3>
+            <p id="detail-hvac-summary" class="hvac-summary-text">—</p>
+            <div id="detail-hvac-segments" class="segment-chips"></div>
+            <p id="detail-hvac-loads" class="muted small-note">—</p>
+          </div>
+
+          <div class="subcard">
+            <div class="panel-header">
+              <h3 id="chart-title">Verimlilik Dağılımı</h3>
+              <span id="chart-method-badge" class="pill pill-muted">—</span>
+            </div>
+            <div id="chart-no-data" class="no-curve-box hidden"></div>
+            <div id="chart-container" class="chart-container hidden"></div>
+            <p id="detail-audit-footer" class="muted small-note">—</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

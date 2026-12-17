@@ -47,7 +47,7 @@ public final class TelemetryParser {
 
             // VIN & Plate
             String vin = findString(data, defaultVin != null ? defaultVin : "NL1CFB0P800100522", "vin", "vinNumber", "vehicleId");
-            String plate = findString(data, defaultPlate != null ? defaultPlate : "06GDU258", "plate", "licensePlate");
+            String plate = findString(data, defaultPlate != null ? defaultPlate : "06GDU258", "plate", "licensePlate", "plateNumber");
 
             // Sub-objects in telemetry
             JSONObject batteryObj = telem.optJSONObject("battery");
@@ -98,6 +98,15 @@ public final class TelemetryParser {
             int targetChargeLimit = (int) Math.round(findDouble(telem, 80.0, "targetChargeLimitPercent", "targetSoc"));
             double batteryCapacity = findDouble(batteryObj, 88.5, "batteryTotalEnergyValue", "batteryTotalEnergy", "totalCapacity", "capacity");
             double lastChargeKwh = findDouble(data, 34.2, "lastChargeEnergyKwh", "lastChargeKwh", "energyConsumed");
+            double rawBattTemp = findDouble(batteryObj, Double.NaN,
+                    "batteryTemperatureValue", "batteryTemperature", "packTemperature", "temperature");
+            if (!Double.isFinite(rawBattTemp)) {
+                rawBattTemp = findDouble(telem, Double.NaN,
+                        "batteryTemperatureValue", "batteryTemperature", "packTemperature");
+            }
+            double batteryTempC = isPlausibleTemp(rawBattTemp, -55.0, 120.0) ? rawBattTemp : Double.NaN;
+            double rawCycles = findDouble(batteryObj, -1.0, "batteryCycleValue", "cycleCount", "cycle", "cycles");
+            int batteryCycles = Double.isFinite(rawCycles) && rawCycles >= 0 ? (int) Math.round(rawCycles) : -1;
 
             // 2. 12V Destek Aküsü
             // Real Togg schema: batteryPowerStatus -> batteryPowerStatusContent -> lowVoltageStateOfChargeValue -> lowVoltageStateOfChargeValue
@@ -141,31 +150,46 @@ public final class TelemetryParser {
             double tpRR = normalizePressureToBar(rawRR);
 
             // Tire Temperatures: tireTemperature -> tireTemperatureContent -> frontLeftTireTemp -> frontLeftTireTempValue
+            // Guard against CAN SNA / Kelvin sentinels (e.g. 402.8) and do not fabricate 23/24 C when absent.
             JSONObject ttContent = ttObj != null ? ttObj.optJSONObject("tireTemperatureContent") : null;
             if (ttContent == null && ttObj != null) ttContent = ttObj.optJSONObject("content");
             if (ttContent == null && ttObj != null) ttContent = ttObj;
 
-            int ttFL = (int) Math.round(findDouble(ttContent != null ? ttContent.optJSONObject("frontLeftTireTemp") : null, -1.0, "frontLeftTireTempValue", "value", "temp"));
-            if (ttFL < 0) ttFL = (int) Math.round(findDouble(ttObj, 23.0, "frontLeftTireTempValue", "frontLeftTireTemp", "fl"));
+            int ttFL = parseTireTemp(ttContent, ttObj, "frontLeftTireTemp", "frontLeftTireTempValue", "fl");
+            int ttFR = parseTireTemp(ttContent, ttObj, "frontRightTireTemp", "frontRightTireTempValue", "fr");
+            int ttRL = parseTireTemp(ttContent, ttObj, "rearLeftTireTemp", "rearLeftTireTempValue", "rl");
+            int ttRR = parseTireTemp(ttContent, ttObj, "rearRightTireTemp", "rearRightTireTempValue", "rr");
 
-            int ttFR = (int) Math.round(findDouble(ttContent != null ? ttContent.optJSONObject("frontRightTireTemp") : null, -1.0, "frontRightTireTempValue", "value", "temp"));
-            if (ttFR < 0) ttFR = (int) Math.round(findDouble(ttObj, 23.0, "frontRightTireTempValue", "frontRightTireTemp", "fr"));
+            boolean tpmsOk = !hasAnyTpmsSensorFailure(tpmsSensorsObj);
 
-            int ttRL = (int) Math.round(findDouble(ttContent != null ? ttContent.optJSONObject("rearLeftTireTemp") : null, -1.0, "rearLeftTireTempValue", "value", "temp"));
-            if (ttRL < 0) ttRL = (int) Math.round(findDouble(ttObj, 24.0, "rearLeftTireTempValue", "rearLeftTireTemp", "rl"));
-
-            int ttRR = (int) Math.round(findDouble(ttContent != null ? ttContent.optJSONObject("rearRightTireTemp") : null, -1.0, "rearRightTireTempValue", "value", "temp"));
-            if (ttRR < 0) ttRR = (int) Math.round(findDouble(ttObj, 24.0, "rearRightTireTempValue", "rearRightTireTemp", "rr"));
-
-            String sensorFail = findString(tpmsSensorsObj, "OK", "frontLeftTireSensorFailureStatus", "status");
-            boolean tpmsOk = !sensorFail.toUpperCase().contains("FAIL") && !sensorFail.toUpperCase().contains("ERROR");
-
-            // 4. İklimlendirme (HVAC)
+            // 4. İklimlendirme (HVAC) & OdometerStatus Temperatures
+            // Real Togg VehicleInfo nests outsideTemp.outsideTempValue and insideTemp.insideTempValue
+            // under telemetry.odometerStatus.odometerStatusContent. Never fabricate 22.0/17.5 C when absent.
             JSONObject hvacObj = telem.optJSONObject("hvac");
+            double rawCabinTemp = findDouble(odoObj, Double.NaN,
+                    "insideTempValue", "cabinTemperature", "insideTemperature", "cabinTemp");
+            if (!isPlausibleTemp(rawCabinTemp, -55.0, 95.0) && hvacObj != null) {
+                rawCabinTemp = findDouble(hvacObj, Double.NaN,
+                        "cabinTemperature", "insideTemperature", "cabinTemp", "insideTempValue", "temperature");
+            }
+            if (!isPlausibleTemp(rawCabinTemp, -55.0, 95.0)) {
+                rawCabinTemp = findDouble(telem, Double.NaN,
+                        "cabinTemperature", "insideTemperature", "cabinTemp", "insideTempValue");
+            }
+            double cabinTemp = isPlausibleTemp(rawCabinTemp, -55.0, 95.0) ? rawCabinTemp : Double.NaN;
+
             JSONObject hvacTarget = hvacObj != null ? hvacObj : telem;
-            double cabinTemp = findDouble(hvacTarget, 22.0, "cabinTemperature", "insideTemperature", "cabinTemp", "temperature");
-            double targetHvac = findDouble(hvacTarget, 21.5, "targetHvacTemperature", "targetTemperature", "setTemp");
-            double outdoorTemp = findDouble(hvacTarget, 17.5, "outdoorTemperature", "ambientTemperature", "outsideTemp");
+            double rawTargetHvac = findDouble(hvacTarget, Double.NaN,
+                    "targetHvacTemperature", "targetTemperature", "setTemp");
+            double targetHvac = isPlausibleTemp(rawTargetHvac, 15.0, 32.0) ? rawTargetHvac : Double.NaN;
+
+            double rawOutdoorTemp = findDouble(odoObj, Double.NaN,
+                    "outsideTempValue", "outdoorTemperature", "ambientTemperature", "outsideTemperature");
+            if (!isPlausibleTemp(rawOutdoorTemp, -55.0, 95.0)) {
+                rawOutdoorTemp = findDouble(hvacTarget, Double.NaN,
+                        "outdoorTemperature", "ambientTemperature", "outsideTempValue", "outsideTemperature", "outsideTemp");
+            }
+            double outdoorTemp = isPlausibleTemp(rawOutdoorTemp, -55.0, 95.0) ? rawOutdoorTemp : Double.NaN;
             boolean isClimateActive = findBoolean(hvacTarget, false, "isClimateActive", "hvacActive", "climateStatus");
             boolean isDefrostActive = findBoolean(hvacTarget, false, "isDefrostActive", "defrostActive");
             int seatDriver = (int) Math.round(findDouble(hvacTarget, 0.0, "seatHeaterDriver", "driverSeatHeater"));
@@ -251,9 +275,28 @@ public final class TelemetryParser {
             }
             int parkDur = (int) Math.round(findDouble(locObj, 0.0, "parkDurationMinutes", "parkDuration"));
 
+            // 5b. Warnings & Vehicle Metadata (Cloud DeviceInformationResponse)
+            boolean brakeWarning = parseWarningFlag(telem, "breakWarning", "brakeWarning", "breakWarningValue", "brakeWarningValue");
+            boolean engineWarning = parseWarningFlag(telem, "engineWarning", "engineWarningValue", "motorWarning");
+            JSONObject cpdObj = data.optJSONObject("cpdInfo");
+            boolean cpdDetected = parseWarningFlag(cpdObj, "cpd1", "cpd2", "cpdDetected");
+            String vehicleModel = findString(data, "", "model", "vehicleModel");
+            String vehicleYear = findString(data, "", "year", "modelYear");
+            String vehicleColor = findString(data, "", "color", "exteriorColor");
+            JSONObject versionObj = data.optJSONObject("versionInfo");
+            String firmwareVersion = versionObj != null
+                    ? findString(versionObj, "", "version", "softwareVersion", "firmwareVersion")
+                    : findString(data, "", "firmwareVersion", "softwareVersion");
+
             // Timestamp parsing
             long timestamp = findPublishTimestamp(root, data, telem, batteryObj, vehStatusObj, locObj,
                     tpmsSensorsObj, tripObj, obcObj, driveModeObj);
+
+            VehicleTelemetry.ExtraTelemetry extra = new VehicleTelemetry.ExtraTelemetry(
+                    false, false, false, false, false,
+                    false, false, false, false, "",
+                    batteryTempC, batteryCycles, brakeWarning, engineWarning, cpdDetected,
+                    vehicleModel, vehicleYear, vehicleColor, firmwareVersion);
 
             return new VehicleTelemetry(
                     vin, plate,
@@ -266,11 +309,123 @@ public final class TelemetryParser {
                     isLocked, doorFL, doorFR, doorRL, doorRR, trunkOpen, frunkOpen, windowsOpen, chargePortOpen, samConnected,
                     odometer, driveMode, lastTripDist, lastTripDur, lastTripAvgCons, lastTripAvgSpd,
                     lat, lon, parkAddr, parkDur,
-                    timestamp, currentTrip, lastChargeTrip, myTrip, headlightsOn, isReadyToDrive
+                    timestamp, currentTrip, lastChargeTrip, myTrip, headlightsOn, isReadyToDrive, extra
             );
         } catch (JSONException e) {
             return null;
         }
+    }
+
+    private static boolean isPlausibleTemp(double value, double minC, double maxC) {
+        return Double.isFinite(value) && value >= minC && value <= maxC;
+    }
+
+    private static int parseTireTemp(JSONObject ttContent, JSONObject ttObj,
+                                     String wheelKey, String valueKey, String shortKey) {
+        double raw = findDouble(ttContent != null ? ttContent.optJSONObject(wheelKey) : null,
+                Double.NaN, valueKey, "value", "temp");
+        if (!Double.isFinite(raw)) {
+            raw = findDouble(ttObj, Double.NaN, valueKey, wheelKey, shortKey);
+        }
+        if (!Double.isFinite(raw)) {
+            return VehicleTelemetry.UNKNOWN_TIRE_TEMP;
+        }
+        int rounded = (int) Math.round(raw);
+        return VehicleTelemetry.hasKnownTireTemp(rounded) ? rounded : VehicleTelemetry.UNKNOWN_TIRE_TEMP;
+    }
+
+    private static boolean hasAnyTpmsSensorFailure(JSONObject tpmsSensorsObj) {
+        if (tpmsSensorsObj == null) return false;
+        String[] keys = {
+                "frontLeftTireSensorFailureStatus", "frontRightTireSensorFailureStatus",
+                "rearLeftTireSensorFailureStatus", "rearRightTireSensorFailureStatus",
+                "frontLeftTireSensorFailureValue", "frontRightTireSensorFailureValue",
+                "rearLeftTireSensorFailureValue", "rearRightTireSensorFailureValue",
+                "frontLeftTireSensorFailure", "frontRightTireSensorFailure",
+                "rearLeftTireSensorFailure", "rearRightTireSensorFailure",
+                "status"
+        };
+        return containsFailureRecursive(tpmsSensorsObj, keys, 0);
+    }
+
+    private static boolean containsFailureRecursive(JSONObject obj, String[] keys, int depth) {
+        if (obj == null || depth > 5) return false;
+        for (String key : keys) {
+            if (!obj.has(key)) continue;
+            Object val = obj.opt(key);
+            if (val instanceof Boolean) {
+                if ((Boolean) val && key.toLowerCase(Locale.ROOT).contains("fail")) return true;
+            } else if (val instanceof Number) {
+                int n = ((Number) val).intValue();
+                if (n != 0 && key.toLowerCase(Locale.ROOT).contains("fail")) return true;
+            } else if (val instanceof String) {
+                if (isFailureToken((String) val)) return true;
+            }
+        }
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            JSONObject child = obj.optJSONObject(it.next());
+            if (child != null && containsFailureRecursive(child, keys, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isFailureToken(String raw) {
+        if (raw == null) return false;
+        String u = raw.trim().toUpperCase(Locale.ROOT);
+        if (u.isEmpty() || u.contains("NO_FAIL") || u.contains("NO_ERROR") || u.contains("NO_FAULT")
+                || "OK".equals(u) || "NORMAL".equals(u) || "NONE".equals(u) || "FALSE".equals(u)
+                || "0".equals(u) || u.endsWith("_SNA") || "SNA".equals(u)) {
+            return false;
+        }
+        return u.contains("FAIL") || u.contains("ERROR") || u.contains("FAULT")
+                || u.contains("MALFUNCTION") || u.contains("DEFECT") || "TRUE".equals(u);
+    }
+
+    private static boolean parseWarningFlag(JSONObject obj, String... keys) {
+        if (obj == null) return false;
+        for (String key : keys) {
+            Boolean directBool = searchExactWarningRecursive(obj, key, 0);
+            if (Boolean.TRUE.equals(directBool)) return true;
+        }
+        return false;
+    }
+
+    private static Boolean searchExactWarningRecursive(JSONObject obj, String key, int depth) {
+        if (obj == null || depth > 4) return null;
+        if (obj.has(key)) {
+            Object v = obj.opt(key);
+            if (v instanceof Boolean) return (Boolean) v;
+            if (v instanceof Number) return ((Number) v).intValue() != 0;
+            if (v instanceof String) {
+                String u = ((String) v).trim().toUpperCase(Locale.ROOT);
+                if (u.isEmpty() || "FALSE".equals(u) || "0".equals(u) || "OFF".equals(u)
+                        || "OK".equals(u) || "NORMAL".equals(u) || "NONE".equals(u)
+                        || u.contains("NO_WARN") || u.contains("INACTIVE") || u.endsWith("_SNA") || "SNA".equals(u)) {
+                    return false;
+                }
+                if ("TRUE".equals(u) || "1".equals(u) || "ON".equals(u) || "ACTIVE".equals(u)
+                        || u.contains("WARN") || u.contains("ALERT") || u.contains("DETECTED")) {
+                    return true;
+                }
+            }
+            JSONObject nested = obj.optJSONObject(key);
+            if (nested != null) {
+                for (String sub : new String[]{"value", key + "Value", key + "Enum", "status"}) {
+                    Boolean inner = searchExactWarningRecursive(nested, sub, depth + 1);
+                    if (inner != null) return inner;
+                }
+            }
+        }
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            JSONObject child = obj.optJSONObject(it.next());
+            if (child != null) {
+                Boolean found = searchExactWarningRecursive(child, key, depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private static boolean matchesAnyState(String value, String... tokens) {

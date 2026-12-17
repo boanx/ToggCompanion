@@ -58,6 +58,16 @@ public final class SmartAccessAccountStorage {
         return hasValidToken() ? preferences.getString("subject", "") : "";
     }
 
+    /**
+     * Returns the persisted guest {@code truId} subject even after the short-lived OAuth JWT
+     * expires, so offline BLE handshakes can still use a valid cached {@link SmartAccessCertificate}.
+     */
+    public String getStoredSubject() {
+        if (!isAvailable()) return "";
+        String refresh = preferences.getString("refresh_token", "");
+        return refresh == null || refresh.isEmpty() ? "" : preferences.getString("subject", "");
+    }
+
     public void beginInvitationReply(String sessionId, String expectedSubject) {
         synchronized (ACCOUNT_WRITE_LOCK) {
             requireSubject(expectedSubject);
@@ -90,12 +100,12 @@ public final class SmartAccessAccountStorage {
 
     public SmartAccessCertificate getCertificate(String vin, byte[] publicKey) {
         try {
-            String subject = getSubject();
+            String subject = getStoredSubject();
             if (subject.isEmpty()) return null;
             String json = preferences.getString("certificate_" + subject + "_" + SmartAccessKeyStore.normalizeVin(vin), "");
             if (json.isEmpty()) return null;
             SmartAccessCertificate certificate = SmartAccessCertificate.parseFromServer(new JSONObject(json), vin, subject, publicKey);
-            return certificate.isOwner ? null : certificate;
+            return certificate.isOwner || !certificate.isValidAt(System.currentTimeMillis()) ? null : certificate;
         } catch (Exception ignored) { return null; }
     }
 

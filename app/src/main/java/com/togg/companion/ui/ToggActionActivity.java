@@ -4,16 +4,21 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Toast;
 
 import com.togg.companion.data.SecureTokenStorage;
 import com.togg.companion.data.TelemetryDatabaseHelper;
+import com.togg.companion.data.remote.TvaClimateGrpcClient;
+import com.togg.companion.core.ClimateControlStatus;
 import com.togg.companion.core.DigitalKey;
 import com.togg.companion.core.DigitalKeyManager;
 import com.togg.companion.core.TrumoreBridge;
 import com.togg.companion.core.VehicleTelemetry;
 import com.togg.companion.core.VehicleBleManager;
 import com.togg.companion.wearable.WearSyncManager;
+import com.togg.companion.widget.ToggAppWidgetProvider;
 
 /**
  * Headless translucent action activity for Samsung Modes &amp; Routines, Bixby, and App Shortcuts.
@@ -100,8 +105,10 @@ public class ToggActionActivity extends Activity {
         String normalized = cmd.toLowerCase(java.util.Locale.ROOT);
         return "lock".equals(normalized) || "unlock".equals(normalized)
                 || "trunk".equals(normalized) || "trunk_toggle".equals(normalized)
+                || "trunk_open".equals(normalized) || "trunk_close".equals(normalized)
                 || "emotor".equals(normalized) || "emotor_start".equals(normalized)
-                || "emotor_stop".equals(normalized) || "start_drive".equals(normalized);
+                || "emotor_stop".equals(normalized) || "start_drive".equals(normalized)
+                || "climate_start".equals(normalized) || "climate_stop".equals(normalized);
     }
 
     private void executeCommand(String cmd) {
@@ -143,9 +150,47 @@ public class ToggActionActivity extends Activity {
                 Toast.makeText(this, "e-Motor komutu BLE bağlantısı üzerinden gönderilemedi.", Toast.LENGTH_LONG).show();
                 break;
             case "climate_start":
-            case "climate_stop":
+            case "climate_stop": {
+                final boolean activate = "climate_start".equals(cmd);
+                final double targetTemp = storage.getClimateTargetTemp();
+                final android.content.Context appCtx = getApplicationContext();
+                final Handler mainHandler = new Handler(Looper.getMainLooper());
+                new TvaClimateGrpcClient(storage).sendCommand(activate, targetTemp, new TvaClimateGrpcClient.CommandCallback() {
+                    @Override
+                    public void onSuccess(ClimateControlStatus status, String message, boolean isLive) {
+                        persistAndToast(status, message);
+                    }
+
+                    @Override
+                    public void onAccepted(ClimateControlStatus optimisticStatus, String message) {
+                        persistAndToast(optimisticStatus, message);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        mainHandler.post(() -> Toast.makeText(appCtx, message, Toast.LENGTH_LONG).show());
+                    }
+
+                    private void persistAndToast(ClimateControlStatus status, String message) {
+                        VehicleTelemetry base = storage.getActiveTelemetry();
+                        if (base == null) base = latest;
+                        if (base != null && status != null) {
+                            VehicleTelemetry updated = base.withClimate(
+                                    status.targetOrDefault(targetTemp), status.active, base.isDefrostActive);
+                            storage.saveActiveTelemetry(updated);
+                            dbHelper.insert(updated);
+                            ToggAppWidgetProvider.updateAllWidgets(appCtx);
+                            WearSyncManager.syncTelemetry(appCtx, updated);
+                            MainActivity current = MainActivity.getInstance();
+                            if (current != null) current.onVehicleCommandCompleted(updated);
+                        }
+                        mainHandler.post(() -> Toast.makeText(appCtx, message, Toast.LENGTH_LONG).show());
+                    }
+                });
+                break;
+            }
             case "defrost":
-                Toast.makeText(this, "İklimlendirme ve buğu çözme araçta henüz etkin değil.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Buğu çözme komutu Togg TVA uzaktan kontrol protokolünde bulunmuyor.", Toast.LENGTH_LONG).show();
                 break;
             case "drive_mode_eco":
             case "drive_mode_comfort":

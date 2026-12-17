@@ -271,4 +271,99 @@ public class TelemetryParserTest {
         assertNull(TelemetryParser.parse("", "DEF-VIN", "DEF-PLATE"));
         assertNull(TelemetryParser.parse(null, "DEF-VIN", "DEF-PLATE"));
     }
+
+    @Test
+    public void parsesRealToggOdometerTemperaturesPlateNumberWarningsAndMetadata() {
+        String json = "{"
+                + "\"data\":{"
+                + "\"vin\":\"NL1T10F0000001234\","
+                + "\"plateNumber\":\"34 TOGG 2026\","
+                + "\"model\":\"T10F\","
+                + "\"year\":\"2026\","
+                + "\"color\":\"Kula\","
+                + "\"versionInfo\":{\"version\":\"1.7.2\"},"
+                + "\"cpdInfo\":{\"cpd1\":false,\"cpd2\":true},"
+                + "\"telemetry\":{"
+                + "\"breakWarning\":true,"
+                + "\"engineWarning\":false,"
+                + "\"battery\":{\"content\":{\"batteryStateOfCharge\":{\"batteryStateOfChargeValue\":77},"
+                + "\"temperature\":26.4,\"cycle\":48}},"
+                + "\"odometerStatus\":{\"odometerStatusContent\":{"
+                + "\"odometer\":{\"odometerValue\":12400000},"
+                + "\"outsideTemp\":{\"outsideTempValue\":18.5},"
+                + "\"insideTemp\":{\"insideTempValue\":23.0}}},"
+                + "\"tireTemperature\":{\"tireTemperatureContent\":{"
+                + "\"frontLeftTireTemp\":{\"frontLeftTireTempValue\":402.8},"
+                + "\"frontRightTireTemp\":{\"frontRightTireTempValue\":27.0}}},"
+                + "\"tirePressureSensors\":{\"content\":{"
+                + "\"frontLeftTireSensorFailureStatus\":\"NO_FAILURE\","
+                + "\"rearRightTireSensorFailureStatus\":\"SENSOR_FAILURE\"}}"
+                + "}}}";
+        VehicleTelemetry t = TelemetryParser.parse(json, "FALLBACK", "FALLBACK");
+        assertNotNull(t);
+        assertEquals("34 TOGG 2026", t.plate);
+        assertEquals("T10F", t.vehicleModel);
+        assertEquals("2026", t.vehicleYear);
+        assertEquals("Kula", t.vehicleColor);
+        assertEquals("1.7.2", t.firmwareVersion);
+        assertTrue(t.cpdDetected);
+        assertTrue(t.brakeWarning);
+        assertFalse(t.engineWarning);
+        assertEquals(26.4, t.batteryTempCelsius, 0.01);
+        assertEquals(48, t.batteryCycleCount);
+        assertEquals(23.0, t.cabinTempCelsius, 0.01);
+        assertEquals(18.5, t.outdoorTempCelsius, 0.01);
+        assertFalse("402.8 SNA sentinel must not render as 403 C", VehicleTelemetry.hasKnownTireTemp(t.tireTempFL));
+        assertEquals(27, t.tireTempFR);
+        assertFalse("Rear-right sensor failure must mark tpmsSensorOk=false", t.tpmsSensorOk);
+    }
+
+    @Test
+    public void missingCloudTemperaturesStayNaNAndNoFailureTpmsStaysHealthy() {
+        String json = "{\"data\":{\"telemetry\":{\"battery\":{\"content\":{\"temperature\":29.0}},"
+                + "\"tirePressureSensors\":{\"content\":{"
+                + "\"frontLeftTireSensorFailureStatus\":\"TIRE_SENSOR_NO_FAILURE\","
+                + "\"frontRightTireSensorFailureStatus\":\"NO_ERROR\"}}}}}";
+        VehicleTelemetry t = TelemetryParser.parse(json, "VIN", "PLATE");
+        assertNotNull(t);
+        assertEquals("Battery pack temp must not leak into cabin temp", 29.0, t.batteryTempCelsius, 0.01);
+        assertTrue(Double.isNaN(t.cabinTempCelsius));
+        assertTrue(Double.isNaN(t.outdoorTempCelsius));
+        assertTrue(t.tpmsSensorOk);
+    }
+
+    @Test
+    public void smartAccessStatusOverlayPreservesIndividualOpenWindowsAndCapabilities() {
+        VehicleTelemetry base = TelemetryParser.parse("{\"data\":{\"versionInfo\":{\"version\":\"1.6.0\"},\"telemetry\":{\"batterySoc\":65}}}", "VIN", "PLATE");
+        byte[] rawStatus = new byte[]{
+                1, // canStart
+                1, // isInRange
+                1, // lockState = CLOSED
+                0, 1, 0, 0, // ajarCoDriver = true
+                0, // ajarTrunkLid = false
+                1, 0, 0, 1, // windowFrontLeft = true, windowRearRight = true
+                1, // canETGOpen = IN_RANGE
+                1, // canWindowOpenClose = IN_RANGE
+                2  // vehStat = AWAKE
+        };
+        SmartAccessProtocol.RawStatus decoded = SmartAccessProtocol.decodeSignedStatus(
+                java.util.Arrays.copyOf(rawStatus, SmartAccessProtocol.SIGNED_STATUS_LENGTH)).status;
+        VehicleTelemetry overlaid = base.withSmartAccessStatus(decoded).withLocation(41.0, 29.0, "Istanbul");
+        assertTrue(overlaid.hasBleWindowTelemetry);
+        assertTrue(overlaid.windowOpenFL);
+        assertFalse(overlaid.windowOpenFR);
+        assertFalse(overlaid.windowOpenRL);
+        assertTrue(overlaid.windowOpenRR);
+        assertTrue(overlaid.windowsOpen);
+        assertTrue(overlaid.isAnyWindowOpen());
+        assertTrue(overlaid.getOpenWindowsSummary().contains("Sol Ön"));
+        assertTrue(overlaid.getOpenWindowsSummary().contains("Sağ Arka"));
+        assertTrue(overlaid.doorOpenFR);
+        assertTrue(overlaid.bleInRange);
+        assertTrue(overlaid.bleCanStart);
+        assertTrue(overlaid.bleCanTrunkOpen);
+        assertTrue(overlaid.bleCanWindowControl);
+        assertEquals("AWAKE", overlaid.blePowerState);
+        assertEquals("1.6.0", overlaid.firmwareVersion);
+    }
 }

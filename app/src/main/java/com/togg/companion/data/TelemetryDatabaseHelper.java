@@ -129,9 +129,9 @@ public final class TelemetryDatabaseHelper extends SQLiteOpenHelper {
         cv.put(COL_IS_CHARGING, t.isCharging ? 1 : 0);
         cv.put(COL_CHARGE_POWER, t.chargePowerKw);
         cv.put(COL_LOW_VOLTAGE, t.lowVoltage12vPercent);
-        cv.put(COL_CABIN_TEMP, t.cabinTempCelsius);
-        cv.put(COL_TARGET_HVAC, t.targetHvacCelsius);
-        cv.put(COL_OUTDOOR_TEMP, t.outdoorTempCelsius);
+        if (Double.isFinite(t.cabinTempCelsius)) cv.put(COL_CABIN_TEMP, t.cabinTempCelsius); else cv.putNull(COL_CABIN_TEMP);
+        if (Double.isFinite(t.targetHvacCelsius)) cv.put(COL_TARGET_HVAC, t.targetHvacCelsius); else cv.putNull(COL_TARGET_HVAC);
+        if (Double.isFinite(t.outdoorTempCelsius)) cv.put(COL_OUTDOOR_TEMP, t.outdoorTempCelsius); else cv.putNull(COL_OUTDOOR_TEMP);
         cv.put(COL_TP_FL, t.tirePressureFL);
         cv.put(COL_TT_FL, t.tireTempFL);
         cv.put(COL_TP_FR, t.tirePressureFR);
@@ -212,9 +212,9 @@ public final class TelemetryDatabaseHelper extends SQLiteOpenHelper {
                 c.getInt(c.getColumnIndexOrThrow(COL_IS_CHARGING)) == 1,
                 c.isNull(c.getColumnIndexOrThrow(COL_CHARGE_POWER)) ? -1.0 : c.getDouble(c.getColumnIndexOrThrow(COL_CHARGE_POWER)),
                 c.getInt(c.getColumnIndexOrThrow(COL_LOW_VOLTAGE)),
-                c.getDouble(c.getColumnIndexOrThrow(COL_CABIN_TEMP)),
-                c.getDouble(c.getColumnIndexOrThrow(COL_TARGET_HVAC)),
-                c.getDouble(c.getColumnIndexOrThrow(COL_OUTDOOR_TEMP)),
+                c.isNull(c.getColumnIndexOrThrow(COL_CABIN_TEMP)) ? Double.NaN : c.getDouble(c.getColumnIndexOrThrow(COL_CABIN_TEMP)),
+                c.isNull(c.getColumnIndexOrThrow(COL_TARGET_HVAC)) ? Double.NaN : c.getDouble(c.getColumnIndexOrThrow(COL_TARGET_HVAC)),
+                c.isNull(c.getColumnIndexOrThrow(COL_OUTDOOR_TEMP)) ? Double.NaN : c.getDouble(c.getColumnIndexOrThrow(COL_OUTDOOR_TEMP)),
                 c.getDouble(c.getColumnIndexOrThrow(COL_TP_FL)),
                 c.getInt(c.getColumnIndexOrThrow(COL_TT_FL)),
                 c.getDouble(c.getColumnIndexOrThrow(COL_TP_FR)),

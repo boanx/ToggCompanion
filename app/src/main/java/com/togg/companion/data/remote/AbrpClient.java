@@ -35,7 +35,9 @@ public final class AbrpClient {
             json.put("capacity", capacityKwh);
             json.put("soe", (t.batterySocPercent / 100.0) * capacityKwh);
             json.put("is_charging", t.isCharging ? 1 : 0);
-            json.put("ext_temp", t.outdoorTempCelsius);
+            if (Double.isFinite(t.outdoorTempCelsius)) {
+                json.put("ext_temp", t.outdoorTempCelsius);
+            }
             if (t.latitude != 0.0 && t.longitude != 0.0) { json.put("lat", t.latitude); json.put("lon", t.longitude); }
         } catch (Exception ignored) { }
         return json;

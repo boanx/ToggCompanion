@@ -24,4 +24,11 @@ public class AbrpClientTest {
     @Test public void emptyMyTripDoesNotInventConsumption() {
         assertFalse(AbrpClient.buildTlmJson(sample("{\"myTrip\":{\"distance\":0,\"avgConsumptions\":17.2}}"), 88.5).has("consumption"));
     }
+    @Test public void missingOutdoorTemperatureDoesNotDropCoordinatesOrEmitNaN() throws Exception {
+        VehicleTelemetry t = TelemetryParser.parse("{\"data\":{\"telemetry\":{\"batterySoc\":70,\"location\":{\"latitude\":41.02,\"longitude\":29.03}}}}", "vin", "plate");
+        JSONObject tlm = AbrpClient.buildTlmJson(t, 88.5);
+        assertFalse(tlm.has("ext_temp"));
+        assertEquals(41.02, tlm.getDouble("lat"), 0.0001);
+        assertEquals(29.03, tlm.getDouble("lon"), 0.0001);
+    }
 }

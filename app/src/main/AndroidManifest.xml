@@ -199,6 +199,7 @@
             android:exported="false" />
         <activity android:name="com.togg.companion.ui.AbrpActivity" android:exported="false" />
         <activity android:name="com.togg.companion.ui.OdometerExportActivity" android:exported="false" />
+        <activity android:name="com.togg.companion.ui.TripHistoryActivity" android:exported="false" />
         <service android:name="com.togg.companion.service.OdometerExportJobService"
             android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.logs" android:exported="false" android:grantUriPermissions="true">

@@ -31,4 +31,26 @@ public class VehicleBleManagerTest {
         assertTrue(VehicleBleManager.isGattReady(false, VehicleBleManager.ConnectionState.CONNECTED, true));
         assertFalse(VehicleBleManager.isGattReady(false, VehicleBleManager.ConnectionState.CONNECTING, true));
     }
+
+    @Test public void dualChannelRoutingSeparatesSession2413AndStatus2415Frames() {
+        byte[] certReq = SmartAccessProtocol.initialRequest(SmartAccessProtocol.REQUEST_USER_CERTIFICATE);
+        byte[] challengeReq = SmartAccessProtocol.initialRequest(SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE);
+        byte[] cmdReq = SmartAccessProtocol.initialRequest(SmartAccessProtocol.REQUEST_APP_USER_CMD);
+        byte[] statusReq = SmartAccessProtocol.initialRequest(SmartAccessProtocol.REQUEST_SAM_APP_STATUS);
+        byte[] statusData = new byte[]{(byte) SmartAccessProtocol.SAM_APP_STATUS_MSG, 1, 0, 1, 0, 85, 0, 85};
+
+        assertFalse(VehicleBleManager.isStatusChannelFrame(certReq));
+        assertFalse(VehicleBleManager.isStatusChannelFrame(challengeReq));
+        assertFalse(VehicleBleManager.isStatusChannelFrame(cmdReq));
+        assertTrue(VehicleBleManager.isStatusChannelFrame(statusReq));
+        assertTrue(VehicleBleManager.isStatusChannelFrame(statusData));
+
+        // When 2413 notifies, duplicate non-status echoes on 2415 are suppressed, while 0x26/0x14 pass.
+        assertFalse(VehicleBleManager.shouldAcceptIncomingFrame(true, true, certReq));
+        assertTrue(VehicleBleManager.shouldAcceptIncomingFrame(true, true, statusData));
+        assertTrue(VehicleBleManager.shouldAcceptIncomingFrame(true, true, statusReq));
+        assertTrue(VehicleBleManager.shouldAcceptIncomingFrame(false, true, certReq));
+        // Fallback when 2413 does not notify: 2415 carries all frames.
+        assertTrue(VehicleBleManager.shouldAcceptIncomingFrame(true, false, certReq));
+    }
 }

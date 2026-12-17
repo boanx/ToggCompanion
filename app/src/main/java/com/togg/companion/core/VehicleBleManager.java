@@ -77,11 +77,22 @@ public final class VehicleBleManager {
     private final SmartAccessCertificateClient certificateClient;
     private final SmartAccessAccountStorage guestAccount;
     private final SharedPreferences trustPrefs;
+    private static final class QueuedWrite {
+        final BluetoothGattCharacteristic characteristic;
+        final byte[] bytes;
+        QueuedWrite(BluetoothGattCharacteristic characteristic, byte[] bytes) {
+            this.characteristic = characteristic;
+            this.bytes = bytes;
+        }
+    }
+
     private final List<OnAccessStateChangeListener> accessListeners = new ArrayList<>();
     private final ArrayDeque<String> diagnostics = new ArrayDeque<>();
-    private final ArrayDeque<byte[]> writeQueue = new ArrayDeque<>();
+    private final ArrayDeque<QueuedWrite> writeQueue = new ArrayDeque<>();
     private final ArrayDeque<byte[]> deferredFrames = new ArrayDeque<>();
     private final ArrayDeque<BluetoothGattCharacteristic> notificationQueue = new ArrayDeque<>();
+    private BluetoothGattCharacteristic activeWriteChar;
+    private boolean commandChannelNotifies;
     private volatile AccessState accessState = AccessState.DISCONNECTED;
     private volatile String accessStatus = "BLE bağlı değil.";
     private volatile String lastCommandResult = "Henüz komut denenmedi.";
@@ -162,11 +173,12 @@ public final class VehicleBleManager {
                 && System.currentTimeMillis() - active.getStatusAt() < 20000 ? active.getStatus() : null;
     }
     public String getConfiguredTruId() {
+        String guestSubject = guestAccount.getStoredSubject();
         return trustPrefs != null && storage.hasValidToken()
                 && currentAccount().equals(trustPrefs.getString("account", ""))
                 && storage.getVin().equals(trustPrefs.getString("vin", ""))
                 && (!trustPrefs.getBoolean("guest_phone_key", false)
-                    || guestAccount.getSubject().equals(trustPrefs.getString("tru_id", "")) && !guestAccount.getSubject().isEmpty())
+                    || guestSubject.equals(trustPrefs.getString("tru_id", "")) && !guestSubject.isEmpty())
                 ? trustPrefs.getString("tru_id", "") : "";
     }
     public String getSuggestedTruId() { return certificateClient.getSuggestedTruId(storage.getVin()); }
@@ -177,7 +189,7 @@ public final class VehicleBleManager {
                 if (writeBusy || commandPending) throw new IllegalStateException("Önce devam eden BLE işleminin tamamlanmasını bekleyin.");
                 if (trustPrefs == null || storage.isDemoMode() || !storage.hasValidToken())
                     throw new IllegalStateException("Gerçek ana hesap oturumu ve güvenli Smart Access kaydı gerekli.");
-                String guest = guestAccount.getSubject();
+                String guest = guestAccount.getStoredSubject();
                 if (value == null || value.isOwner || guest.isEmpty()
                         || !value.isValidFor(guest, storage.getVin(), keyStore.getPhonePublicKey(guest)))
                     throw new IllegalArgumentException("Paylaşılan sertifika bu hesap, seçili araç ve telefon anahtarıyla eşleşmiyor.");
@@ -430,10 +442,10 @@ public final class VehicleBleManager {
                     synchronized (VehicleBleManager.this) { writeChar = command; feedbackChar = feedback; }
                     record("GATT_CHANNELS commandProps=" + command.getProperties() + " feedbackProps=" + feedback.getProperties());
                     notificationQueue.clear();
-                    // Original connection setup subscribes separate session/status streams.
-                    // Some firmware exposes session responses on the writable characteristic.
-                    if ((command.getProperties() & (BluetoothGattCharacteristic.PROPERTY_NOTIFY
-                            | BluetoothGattCharacteristic.PROPERTY_INDICATE)) != 0)
+                    // Original connection setup subscribes separate session (2413) and status (2415) streams.
+                    commandChannelNotifies = (command.getProperties() & (BluetoothGattCharacteristic.PROPERTY_NOTIFY
+                            | BluetoothGattCharacteristic.PROPERTY_INDICATE)) != 0;
+                    if (commandChannelNotifies)
                         notificationQueue.add(command);
                     notificationQueue.add(feedback);
                     subscribeNext(connection);
@@ -452,18 +464,21 @@ public final class VehicleBleManager {
                 }
                 @Override public void onCharacteristicChanged(BluetoothGatt connection, BluetoothGattCharacteristic characteristic, byte[] value) {
                     if (isSmartAccessNotification(characteristic)) {
-                        byte[] copy = value.clone(); main.post(() -> receiveFrame(connection, copy));
+                        UUID sourceUuid = characteristic.getUuid();
+                        byte[] copy = value.clone(); main.post(() -> receiveFrame(connection, sourceUuid, copy));
                     }
                 }
                 @Override public void onCharacteristicChanged(BluetoothGatt connection, BluetoothGattCharacteristic characteristic) {
                     if (Build.VERSION.SDK_INT < 33 && isSmartAccessNotification(characteristic)) {
+                        UUID sourceUuid = characteristic.getUuid();
                         byte[] value = characteristic.getValue();
-                        if (value != null) { byte[] copy = value.clone(); main.post(() -> receiveFrame(connection, copy)); }
+                        if (value != null) { byte[] copy = value.clone(); main.post(() -> receiveFrame(connection, sourceUuid, copy)); }
                     }
                 }
                 @Override public void onCharacteristicWrite(BluetoothGatt connection, BluetoothGattCharacteristic characteristic, int status) {
                     main.post(() -> {
-                        if (connection != gatt || !UUID_CHAR_COMMAND.equals(characteristic.getUuid())) return;
+                        if (connection != gatt || !isSmartAccessNotification(characteristic)) return;
+                        if (activeWriteChar != null && !activeWriteChar.getUuid().equals(characteristic.getUuid())) return;
                         if (noResponseWrite) {
                             if (status != BluetoothGatt.GATT_SUCCESS && session != null)
                                 sessionFailure("BLE yazma başarısız (" + status + ").");
@@ -472,7 +487,7 @@ public final class VehicleBleManager {
                         if (!writeBusy) return;
                         cancel(writeTimeout);
                         if (status != BluetoothGatt.GATT_SUCCESS) { sessionFailure("BLE yazma başarısız (" + status + ")."); return; }
-                        writeBusy = false; pumpWrites();
+                        writeBusy = false; activeWriteChar = null; pumpWrites();
                     });
                 }
             }, BluetoothDevice.TRANSPORT_LE);
@@ -513,7 +528,8 @@ public final class VehicleBleManager {
             cancel(connectionTimeout);
             synchronized (this) { smartAccessServiceDevices.add(connection.getDevice()); }
             setState(ConnectionState.CONNECTED);
-            setAccessState(AccessState.TRANSPORT_READY, "BLE bağlı. Smart Access kurulumu ile oturumu yetkilendirin.");
+            setAccessState(AccessState.TRANSPORT_READY, "BLE bağlı. Smart Access oturumu kontrol ediliyor...");
+            tryAutoAuthenticateOnConnect();
             return;
         }
         BluetoothGattDescriptor cccd = characteristic.getDescriptor(UUID_CCCD);
@@ -543,7 +559,7 @@ public final class VehicleBleManager {
         generation++;
         clearSession(reason);
         certificate = null;
-        deferredFrames.clear(); writeQueue.clear(); writeBusy = false; servicesStarted = false; negotiatedMtu = 23;
+        deferredFrames.clear(); writeQueue.clear(); writeBusy = false; activeWriteChar = null; commandChannelNotifies = false; servicesStarted = false; negotiatedMtu = 23;
         BluetoothGatt previous;
         synchronized (this) {
             previous = gatt; gatt = null; demoConnected = false; deviceName = null;
@@ -789,19 +805,74 @@ public final class VehicleBleManager {
             return output.toString();
         } catch (Exception error) { throw new IllegalStateException(error); }
     }
-    private void receiveFrame(BluetoothGatt connection, byte[] bytes) {
+    private void tryAutoAuthenticateOnConnect() {
+        if (isDemoConnected() || !isGattReady() || writeBusy || commandPending || session != null) return;
+        String truId = getConfiguredTruId();
+        if (trustPrefs == null || truId.isEmpty() || !storage.hasValidToken() || storage.isDemoMode()
+                || !currentAccount().equals(trustPrefs.getString("account", ""))) {
+            setAccessState(AccessState.TRANSPORT_READY, "BLE bağlı. Smart Access kurulumu ile dijital anahtarı etkinleştirin.");
+            return;
+        }
+        try {
+            SmartAccessCertificate cached = trustPrefs.getBoolean("guest_phone_key", false)
+                    ? guestAccount.getCertificate(storage.getVin(), keyStore.getPhonePublicKey(truId))
+                    : certificateClient.getCached(truId, storage.getVin());
+            if (cached != null && cached.isValidAt(System.currentTimeMillis())) {
+                certificate = cached;
+                record("AUTO_AUTH_ON_CONNECT");
+                beginAuthentication(null);
+            } else {
+                setAccessState(AccessState.TRANSPORT_READY, "BLE bağlı. Sertifika bulunamadı veya süresi doldu; kurulumdan yenileyin.");
+            }
+        } catch (Exception error) {
+            record("AUTO_AUTH_SKIPPED");
+            setAccessState(AccessState.TRANSPORT_READY, "BLE bağlı. Kayıtlı anahtarla oturumu yetkilendirin.");
+        }
+    }
+
+    static boolean isStatusChannelFrame(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return false;
+        int id = bytes[0] & 0xFF;
+        return id == SmartAccessProtocol.REQUEST_SAM_APP_STATUS
+                || id == SmartAccessProtocol.SAM_APP_STATUS_MSG;
+    }
+
+    static boolean shouldAcceptIncomingFrame(boolean fromFeedbackChannel, boolean commandNotifies, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return false;
+        if (!commandNotifies || !fromFeedbackChannel) return true;
+        // When both 2413 (session/command) and 2415 (status) notify, only accept status
+        // frames (0x14 / 0x26) on 2415 so duplicate session request echoes cannot disrupt 2413.
+        return isStatusChannelFrame(bytes);
+    }
+
+    private static boolean isWritableCharacteristic(BluetoothGattCharacteristic characteristic) {
+        return characteristic != null && (characteristic.getProperties()
+                & (BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0;
+    }
+
+    private static String channelLabel(UUID uuid) {
+        return UUID_CHAR_FEEDBACK.equals(uuid) ? "2415" : UUID_CHAR_COMMAND.equals(uuid) ? "2413" : "other";
+    }
+
+    private void receiveFrame(BluetoothGatt connection, UUID sourceUuid, byte[] bytes) {
         if (connection != gatt) return;
+        boolean fromFeedback = UUID_CHAR_FEEDBACK.equals(sourceUuid);
+        String ch = channelLabel(sourceUuid);
+        if (!shouldAcceptIncomingFrame(fromFeedback, commandChannelNotifies, bytes)) {
+            record("RX_IGNORED ch=" + ch + " type=" + (bytes == null || bytes.length == 0 ? -1 : bytes[0] & 255));
+            return;
+        }
         rxCount++;
-        record("RX type=" + (bytes.length == 0 ? -1 : bytes[0] & 255) + " bytes=" + bytes.length);
+        record("RX ch=" + ch + " type=" + (bytes.length == 0 ? -1 : bytes[0] & 255) + " bytes=" + bytes.length);
         try {
             if (bytes.length == 8 && (bytes[0] & 255) >= 0x10 && (bytes[0] & 255) <= 0x14) {
                 SmartAccessProtocol.RequestFrame request = SmartAccessProtocol.decodeRequest(bytes);
-                record("RX_REQUEST state=" + request.state + " length=" + request.rawIuu + " next=" + request.rawJuu);
+                record("RX_REQUEST ch=" + ch + " state=" + request.state + " length=" + request.rawIuu + " next=" + request.rawJuu);
             } else if (bytes.length >= 8) {
                 SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(bytes);
-                record("RX_DATA block=" + frame.block + "/" + frame.totalBlocks + " total=" + frame.totalLength);
+                record("RX_DATA ch=" + ch + " block=" + frame.block + "/" + frame.totalBlocks + " total=" + frame.totalLength);
             }
-        } catch (IllegalArgumentException invalid) { record("RX_INVALID_HEADER"); }
+        } catch (IllegalArgumentException invalid) { record("RX_INVALID_HEADER ch=" + ch); }
         if (session == null) {
             if (bytes.length == 8 && (bytes[0] & 255) == SmartAccessProtocol.REQUEST_USER_CERTIFICATE
                     && (bytes[1] & 255) == SmartAccessProtocol.RequestState.FIRST_PACK_WAITING.ordinal()) {
@@ -818,28 +889,36 @@ public final class VehicleBleManager {
         if (bytes.length > Math.min(247, Math.max(20, negotiatedMtu - 3)) || writeQueue.size() >= 32) {
             sessionFailure("BLE paket kapasitesi veya kuyruk sınırı aşıldı."); return;
         }
-        writeQueue.add(bytes.clone()); pumpWrites();
+        // Trumore routes REQUEST_SAM_APP_STATUS (0x14) on characteristic f0002415 (field_5f)
+        // when writable, and all session/command frames on characteristic f0002413 (field_57).
+        BluetoothGattCharacteristic target = isStatusChannelFrame(bytes) && isWritableCharacteristic(feedbackChar)
+                ? feedbackChar : writeChar;
+        writeQueue.add(new QueuedWrite(target, bytes.clone())); pumpWrites();
     }
     private void pumpWrites() {
         if (writeBusy || writeQueue.isEmpty()) return;
         if (gatt == null || writeChar == null) { sessionFailure("BLE bağlantısı kesildi."); return; }
-        byte[] bytes = writeQueue.removeFirst();
-        noResponseWrite = (writeChar.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0;
+        QueuedWrite item = writeQueue.removeFirst();
+        BluetoothGattCharacteristic target = item.characteristic != null ? item.characteristic : writeChar;
+        byte[] bytes = item.bytes;
+        noResponseWrite = (target.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0;
         int type = noResponseWrite ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
         writeBusy = true;
+        activeWriteChar = target;
+        String ch = channelLabel(target.getUuid());
         try {
             boolean accepted;
-            if (Build.VERSION.SDK_INT >= 33) accepted = gatt.writeCharacteristic(writeChar, bytes, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS;
+            if (Build.VERSION.SDK_INT >= 33) accepted = gatt.writeCharacteristic(target, bytes, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS;
             else {
-                writeChar.setWriteType(type); writeChar.setValue(bytes);
-                accepted = gatt.writeCharacteristic(writeChar);
+                target.setWriteType(type); target.setValue(bytes);
+                accepted = gatt.writeCharacteristic(target);
             }
             if (!accepted) { sessionFailure("BLE yazma isteği kabul edilmedi."); return; }
-            txCount++; record("TX type=" + (bytes[0] & 255) + " bytes=" + bytes.length);
+            txCount++; record("TX ch=" + ch + " type=" + (bytes[0] & 255) + " bytes=" + bytes.length);
             int epoch = generation;
             writeTimeout = () -> {
                 if (epoch != generation || !writeBusy) return;
-                if (noResponseWrite) { writeBusy = false; pumpWrites(); }
+                if (noResponseWrite) { writeBusy = false; activeWriteChar = null; pumpWrites(); }
                 else sessionFailure("BLE yazma onayı zaman aşımına uğradı.");
             };
             main.postDelayed(writeTimeout, noResponseWrite ? 40 : 5000);
@@ -852,7 +931,7 @@ public final class VehicleBleManager {
     private void clearSession(String message) {
         cancel(authTimeout); cancel(commandTimeout); cancel(writeTimeout); cancel(statusPoll);
         if (session != null) session.close(); session = null;
-        writeQueue.clear(); writeBusy = false; lastStatusAt = 0;
+        writeQueue.clear(); writeBusy = false; activeWriteChar = null; lastStatusAt = 0;
         AccessCallback auth = authenticationCallback; authenticationCallback = null;
         accessReply(auth, false, message);
         CommandCallback command = commandCallback; commandCallback = null; commandPending = false;

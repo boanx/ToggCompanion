@@ -142,4 +142,67 @@ public class TripEfficiencyRecordTest {
         assertTrue(parsed.status.formatSummaryTr().contains("TOGG_VIN, TOGG_REFRESH_TOKEN"));
         assertTrue(parsed.status.formatEmptyListMessageTr().contains("npm run setup:togg"));
     }
+
+    @Test
+    public void parsesLatestVehicleSnapshotAndCalibrationDistribution() throws Exception {
+        String listJson = "{"
+                + "\"trips\":[],"
+                + "\"status\":{"
+                + "\"providerKind\":\"live\","
+                + "\"liveSecretsConfigured\":true,"
+                + "\"drivingState\":\"PARKED\","
+                + "\"lastVehicleMeasuredAtMs\":1763500000000,"
+                + "\"modelVersion\":\"ridge-hvac-v1.0\","
+                + "\"latestVehicle\":{"
+                + "\"vehicleMeasuredAtMs\":1763500000000,"
+                + "\"drivingState\":\"PARKED\","
+                + "\"batterySoc\":78,"
+                + "\"estimatedRangeKm\":392,"
+                + "\"isCharging\":true,"
+                + "\"chargePowerKw\":11.2,"
+                + "\"lowVoltageSoc\":91,"
+                + "\"isLocked\":true,"
+                + "\"odometerKm\":14280.5,"
+                + "\"outsideTempC\":14.0,"
+                + "\"cabinTempC\":20.5,"
+                + "\"latitude\":41.0082,"
+                + "\"longitude\":28.9784"
+                + "}}}";
+        TripEfficiencyRecord.TripListPayload listPayload = TripEfficiencyRecord.parseTripsPayload(listJson);
+        assertNotNull(listPayload.status.latestVehicle);
+        assertEquals(Integer.valueOf(78), listPayload.status.latestVehicle.batterySoc);
+        assertEquals(Integer.valueOf(392), listPayload.status.latestVehicle.estimatedRangeKm);
+        assertEquals(Boolean.TRUE, listPayload.status.latestVehicle.isCharging);
+        assertEquals(11.2, listPayload.status.latestVehicle.chargePowerKw, 0.01);
+        assertTrue(listPayload.status.latestVehicle.hasUsableCoordinates());
+        assertEquals("Park Halinde", listPayload.status.latestVehicle.formatDrivingStateTr());
+
+        String detailJson = "{"
+                + "\"trip\":{"
+                + "\"id\":\"trip-1\",\"endedMeasuredAtMs\":1763500000000,"
+                + "\"durationMinutes\":25,\"distanceKm\":18.0,"
+                + "\"actualConsumptionKwhPer100Km\":17.4,"
+                + "\"efficiencyScore\":62,"
+                + "\"scoringMethod\":\"NORMAL_CDF\""
+                + "},"
+                + "\"distribution\":{"
+                + "\"supportedMethod\":\"NORMAL_CDF\","
+                + "\"normalJustified\":true,"
+                + "\"sampleCount\":18,"
+                + "\"meanResidual\":-0.15,"
+                + "\"stdDevResidual\":1.42,"
+                + "\"skewness\":0.11,"
+                + "\"excessKurtosis\":-0.25,"
+                + "\"jarqueBera\":0.48"
+                + "}}";
+        TripEfficiencyRecord.TripDetailPayload detail = TripEfficiencyRecord.parseTripDetailFullPayload(detailJson);
+        assertEquals("trip-1", detail.trip.id);
+        assertNotNull(detail.distribution);
+        assertEquals(18, detail.distribution.sampleCount);
+        assertTrue(detail.distribution.normalJustified);
+        String distText = detail.distribution.formatSummaryTr();
+        assertTrue(distText.contains("18 yolculuk"));
+        assertTrue(distText.contains("Normal Dağılım (CDF)"));
+        assertTrue(distText.contains("Jarque-Bera"));
+    }
 }

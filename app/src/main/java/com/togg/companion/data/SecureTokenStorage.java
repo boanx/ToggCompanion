@@ -71,6 +71,13 @@ public final class SecureTokenStorage {
                     .putString("home_cards_visible", com.togg.companion.core.HomeCardLayout.upgradeVisible(oldOrder, oldVisible))
                     .putBoolean("home_cards_catalog_v2", true).apply();
         }
+        if (!prefs.getBoolean("home_cards_catalog_v3", false)) {
+            String oldOrder = prefs.getString("home_cards_order", "odometer,battery,drive,tires,location,12v,abrp");
+            String oldVisible = prefs.getString("home_cards_visible", oldOrder);
+            prefs.edit().putString("home_cards_order", com.togg.companion.core.HomeCardLayout.order(oldOrder))
+                    .putString("home_cards_visible", com.togg.companion.core.HomeCardLayout.upgradeVisible(oldOrder, oldVisible))
+                    .putBoolean("home_cards_catalog_v3", true).apply();
+        }
         SharedPreferences.Editor cleanup = prefs.edit();
         for (String key : prefs.getAll().keySet()) {
             if (key.startsWith("abrp_route_") || key.equals("abrp_last_dispatched_stop")
@@ -251,8 +258,8 @@ public final class SecureTokenStorage {
             json.put("charging", t.isCharging); json.put("chargePower", t.chargePowerKw);
             json.put("chargeMode", t.chargeMode); json.put("chargeMinutes", t.chargeRemainingMinutes);
             json.put("chargeLimit", t.targetChargeLimitPercent); json.put("capacity", t.batteryTotalCapacityKwh);
-            json.put("lastEnergy", t.lastChargeEnergyKwh); json.put("12v", t.lowVoltage12vPercent);
-            json.put("12vVolts", t.lowVoltage12vVolts);
+            putFiniteDouble(json, "lastEnergy", t.lastChargeEnergyKwh); json.put("12v", t.lowVoltage12vPercent);
+            putFiniteDouble(json, "12vVolts", t.lowVoltage12vVolts);
             json.put("tfl", t.tirePressureFL); json.put("ttfl", t.tireTempFL);
             json.put("tfr", t.tirePressureFR); json.put("ttfr", t.tireTempFR);
             json.put("trl", t.tirePressureRL); json.put("ttrl", t.tireTempRL);
@@ -310,8 +317,8 @@ public final class SecureTokenStorage {
             JSONObject j = new JSONObject(value);
             return new VehicleTelemetry(j.optString("vin"), j.optString("plate"), j.optInt("soc"), j.optInt("range"),
                     j.optBoolean("charging"), j.optDouble("chargePower", -1.0), j.optString("chargeMode"), j.optInt("chargeMinutes"),
-                    j.optInt("chargeLimit", 80), j.optDouble("capacity", 88.5), j.optDouble("lastEnergy"),
-                    j.optInt("12v"), j.optDouble("12vVolts", 13.2), j.optDouble("tfl"), j.optInt("ttfl"),
+                    j.optInt("chargeLimit", 80), j.optDouble("capacity", 88.5), j.optDouble("lastEnergy", Double.NaN),
+                    j.optInt("12v"), j.optDouble("12vVolts", Double.NaN), j.optDouble("tfl"), j.optInt("ttfl"),
                     j.optDouble("tfr"), j.optInt("ttfr"), j.optDouble("trl"), j.optInt("ttrl"), j.optDouble("trr"), j.optInt("ttrr"),
                     j.optBoolean("tpms", true), j.optDouble("cabin", Double.NaN), j.optDouble("targetHvac", Double.NaN), j.optDouble("outside", Double.NaN),
                     j.optBoolean("climate"), j.optBoolean("defrost"), j.optInt("seatDriver"), j.optInt("seatPassenger"),

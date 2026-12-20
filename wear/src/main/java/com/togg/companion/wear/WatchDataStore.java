@@ -28,6 +28,9 @@ public final class WatchDataStore {
     private static final String KEY_LON = "longitude";
     private static final String KEY_ADDRESS = "park_address";
     private static final String KEY_TIMESTAMP = "timestamp";
+    private static final String KEY_CLIMATE_ACTIVE = "climate_active";
+    private static final String KEY_CABIN_TEMP = "cabin_temp";
+    private static final String KEY_TARGET_TEMP = "target_temp";
 
     public interface OnDataChangeListener {
         void onDataChanged(WatchTelemetry telemetry);
@@ -61,6 +64,9 @@ public final class WatchDataStore {
                 .putFloat(KEY_LON, (float) t.longitude)
                 .putString(KEY_ADDRESS, t.parkAddress)
                 .putLong(KEY_TIMESTAMP, t.timestamp)
+                .putBoolean(KEY_CLIMATE_ACTIVE, t.climateActive)
+                .putFloat(KEY_CABIN_TEMP, Double.isFinite(t.cabinTempC) ? (float) t.cabinTempC : Float.NaN)
+                .putFloat(KEY_TARGET_TEMP, Double.isFinite(t.targetTempC) ? (float) t.targetTempC : 22.0f)
                 .apply();
 
         for (OnDataChangeListener listener : listeners) {
@@ -77,6 +83,8 @@ public final class WatchDataStore {
             return WatchTelemetry.createDefault();
         }
 
+        float cabinRaw = prefs.getFloat(KEY_CABIN_TEMP, Float.NaN);
+        float targetRaw = prefs.getFloat(KEY_TARGET_TEMP, 22.0f);
         return new WatchTelemetry(
                 prefs.getInt(KEY_SOC, 0),
                 prefs.getInt(KEY_RANGE, 0),
@@ -89,7 +97,10 @@ public final class WatchDataStore {
                 prefs.getFloat(KEY_LAT, 0.0f),
                 prefs.getFloat(KEY_LON, 0.0f),
                 prefs.getString(KEY_ADDRESS, "Araç verisi telefondan bekleniyor"),
-                prefs.getLong(KEY_TIMESTAMP, 0)
+                prefs.getLong(KEY_TIMESTAMP, 0),
+                prefs.getBoolean(KEY_CLIMATE_ACTIVE, false),
+                Float.isFinite(cabinRaw) ? cabinRaw : Double.NaN,
+                Float.isFinite(targetRaw) ? targetRaw : 22.0
         );
     }
 
@@ -111,6 +122,8 @@ public final class WatchDataStore {
     private static final String KEY_DK_TOKEN = "dk_token";
     private static final String KEY_DK_CAN_LOCK = "dk_can_lock";
     private static final String KEY_DK_CAN_UNLOCK = "dk_can_unlock";
+    private static final String KEY_DK_CAN_TRUNK = "dk_can_trunk";
+    private static final String KEY_DK_CAN_CLIMATE = "dk_can_climate";
 
     private static SharedPreferences keyPrefs(Context context) {
         try {
@@ -161,9 +174,17 @@ public final class WatchDataStore {
         public final String token;
         public final boolean canLock;
         public final boolean canUnlock;
+        public final boolean canTrunk;
+        public final boolean canClimate;
 
         public WatchDigitalKey(boolean isActive, String keyId, String seId, String vin, String plate,
                                String holder, long validUntil, String token, boolean canLock, boolean canUnlock) {
+            this(isActive, keyId, seId, vin, plate, holder, validUntil, token, canLock, canUnlock, true, true);
+        }
+
+        public WatchDigitalKey(boolean isActive, String keyId, String seId, String vin, String plate,
+                               String holder, long validUntil, String token, boolean canLock, boolean canUnlock,
+                               boolean canTrunk, boolean canClimate) {
             this.isActive = isActive;
             this.keyId = keyId != null ? keyId : "";
             this.seId = seId != null ? seId : "";
@@ -174,6 +195,8 @@ public final class WatchDataStore {
             this.token = token != null ? token : "";
             this.canLock = canLock;
             this.canUnlock = canUnlock;
+            this.canTrunk = canTrunk;
+            this.canClimate = canClimate;
         }
 
         public boolean isValid() {
@@ -205,6 +228,8 @@ public final class WatchDataStore {
                 .putString(KEY_DK_TOKEN, key.token)
                 .putBoolean(KEY_DK_CAN_LOCK, key.canLock)
                 .putBoolean(KEY_DK_CAN_UNLOCK, key.canUnlock)
+                .putBoolean(KEY_DK_CAN_TRUNK, key.canTrunk)
+                .putBoolean(KEY_DK_CAN_CLIMATE, key.canClimate)
                 .commit();
         if (!saved) throw new IllegalStateException("Encrypted watch digital key save failed");
 
@@ -232,7 +257,9 @@ public final class WatchDataStore {
                 prefs.getLong(KEY_DK_VALID_UNTIL, 0),
                 prefs.getString(KEY_DK_TOKEN, ""),
                 prefs.getBoolean(KEY_DK_CAN_LOCK, true),
-                prefs.getBoolean(KEY_DK_CAN_UNLOCK, true)
+                prefs.getBoolean(KEY_DK_CAN_UNLOCK, true),
+                prefs.getBoolean(KEY_DK_CAN_TRUNK, true),
+                prefs.getBoolean(KEY_DK_CAN_CLIMATE, true)
         );
     }
 

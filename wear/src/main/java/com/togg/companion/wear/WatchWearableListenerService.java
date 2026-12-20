@@ -53,11 +53,15 @@ public class WatchWearableListenerService extends WearableListenerService {
                         double lon = dataMap.getDouble("longitude", 0.0);
                         String address = dataMap.getString("park_address", "Araç konumu alınmadı");
                         long ts = dataMap.getLong("timestamp", 0);
+                        boolean climActive = dataMap.getBoolean("climate_active", false);
+                        double cabinTemp = dataMap.getDouble("cabin_temp", Double.NaN);
+                        double targetTemp = dataMap.getDouble("target_temp", 22.0);
 
                         WatchTelemetry telemetry = new WatchTelemetry(
                                 soc, rangeKm, isCharging, chargePower,
                                 batt12v, batt12vAlert, tiresNormal, tiresSummary,
-                                lat, lon, address, ts
+                                lat, lon, address, ts,
+                                climActive, cabinTemp, targetTemp
                         );
 
                         Log.d(TAG, "Received telemetry from phone: SoC=" + soc + "%, 12V=" + batt12v + "%, Tires=" + tiresSummary);
@@ -84,7 +88,9 @@ public class WatchWearableListenerService extends WearableListenerService {
                                     dataMap.getLong("dk_valid_until", 0),
                                     dataMap.getString("dk_token", ""),
                                     dataMap.getBoolean("dk_can_lock", true),
-                                    dataMap.getBoolean("dk_can_unlock", true)
+                                    dataMap.getBoolean("dk_can_unlock", true),
+                                    dataMap.getBoolean("dk_can_trunk", true),
+                                    dataMap.getBoolean("dk_can_climate", true)
                             );
                             WatchDataStore.saveDigitalKey(this, key);
                             Log.d(TAG, "Watch received and saved Digital Key: " + key.seId);
@@ -109,19 +115,40 @@ public class WatchWearableListenerService extends WearableListenerService {
                 String jsonStr = new String(messageEvent.getData(), StandardCharsets.UTF_8);
                 JSONObject obj = new JSONObject(jsonStr);
                 WatchTelemetry current = WatchDataStore.getTelemetry(this);
+                boolean isCharging = obj.optBoolean("chg", current.isCharging);
+                double chargePowerKw = !isCharging ? 0.0
+                        : obj.has("chgKw") ? obj.optDouble("chgKw", current.chargePowerKw) : current.chargePowerKw;
+                int b12 = obj.optInt("b12", current.batt12vSoc);
+                boolean batt12vAlert = b12 < 60;
+                boolean tiresNormal = obj.optBoolean("tire", current.tiresNormal);
+                String tiresSummary = obj.has("tiresSummary") && !obj.isNull("tiresSummary")
+                        ? obj.optString("tiresSummary", current.tiresSummary)
+                        : tiresNormal
+                            ? (current.tiresSummary != null && current.tiresSummary.contains("Düşük") ? "Normal" : current.tiresSummary)
+                            : "Düşük Basınç";
+                String address = obj.has("addr") && !obj.isNull("addr")
+                        ? obj.optString("addr", current.parkAddress) : current.parkAddress;
+                boolean climActive = obj.optBoolean("clim", current.climateActive);
+                double cabinTemp = obj.has("cabin") && !obj.isNull("cabin")
+                        ? obj.optDouble("cabin", current.cabinTempC) : current.cabinTempC;
+                double targetTemp = obj.has("target") && !obj.isNull("target")
+                        ? obj.optDouble("target", current.targetTempC) : current.targetTempC;
                 WatchTelemetry updated = new WatchTelemetry(
                         obj.optInt("soc", current.soc),
                         obj.optInt("range", current.rangeKm),
-                        obj.optBoolean("chg", current.isCharging),
-                        current.chargePowerKw,
-                        obj.optInt("b12", current.batt12vSoc),
-                        current.batt12vAlert,
-                        obj.optBoolean("tire", current.tiresNormal),
-                        current.tiresSummary,
+                        isCharging,
+                        chargePowerKw,
+                        b12,
+                        batt12vAlert,
+                        tiresNormal,
+                        tiresSummary,
                         obj.optDouble("lat", current.latitude),
                         obj.optDouble("lon", current.longitude),
-                        current.parkAddress,
-                        obj.optLong("ts", System.currentTimeMillis())
+                        address,
+                        obj.optLong("ts", System.currentTimeMillis()),
+                        climActive,
+                        cabinTemp,
+                        targetTemp
                 );
                 WatchDataStore.saveTelemetry(this, updated);
                 ToggTileService.requestTileUpdate(this);
@@ -144,7 +171,9 @@ public class WatchWearableListenerService extends WearableListenerService {
                             obj.optLong("validUntilMillis", 0),
                             obj.optString("keyToken"),
                             obj.optBoolean("canLock", true),
-                            obj.optBoolean("canUnlock", true)
+                            obj.optBoolean("canUnlock", true),
+                            obj.optBoolean("canTrunk", true),
+                            obj.optBoolean("canClimate", true)
                     );
                     WatchDataStore.saveDigitalKey(this, key);
                     Log.d(TAG, "Watch received message Digital Key: " + key.seId);
@@ -160,7 +189,8 @@ public class WatchWearableListenerService extends WearableListenerService {
                 JSONObject result = new JSONObject(new String(messageEvent.getData(), StandardCharsets.UTF_8));
                 String message = result.optString("message", "Komut sonucu alınamadı.");
                 boolean success = result.optBoolean("success", false);
-                android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                        android.widget.Toast.makeText(getApplicationContext(), message, android.widget.Toast.LENGTH_LONG).show());
                 if (success) ToggTileService.requestTileUpdate(this);
             } catch (Exception e) {
                 Log.e(TAG, "Error handling watch action result", e);

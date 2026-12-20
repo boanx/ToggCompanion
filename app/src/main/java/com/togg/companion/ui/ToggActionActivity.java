@@ -114,7 +114,8 @@ public class ToggActionActivity extends Activity {
     private void executeCommand(String cmd) {
         SecureTokenStorage storage = new SecureTokenStorage(this);
         TelemetryDatabaseHelper dbHelper = new TelemetryDatabaseHelper(this);
-        VehicleTelemetry latest = dbHelper.getLatest();
+        VehicleTelemetry activeTelemetry = storage.getActiveTelemetry();
+        VehicleTelemetry latest = activeTelemetry != null ? activeTelemetry : dbHelper.getLatest();
         VehicleBleManager.VehicleCommand bleCommand = null;
         if ("lock".equals(cmd)) {
             bleCommand = VehicleBleManager.VehicleCommand.LOCK;
@@ -133,13 +134,18 @@ public class ToggActionActivity extends Activity {
             bleCommand = ready ? VehicleBleManager.VehicleCommand.EMOTOR_START : VehicleBleManager.VehicleCommand.EMOTOR_STOP;
         }
         if (bleCommand != null) {
+            android.content.Context appCtx = getApplicationContext();
             VehicleBleManager manager = VehicleBleManager.getInstance(this);
             manager.setTelemetry(latest);
             manager.sendCommand(bleCommand, (success, message, updated) -> {
-                Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+                Toast.makeText(appCtx, message, Toast.LENGTH_LONG).show();
                 if (success && updated != null) {
+                    storage.saveActiveTelemetry(updated);
                     dbHelper.insert(updated);
-                    WearSyncManager.syncTelemetry(getApplicationContext(), updated);
+                    ToggAppWidgetProvider.updateAllWidgets(appCtx);
+                    WearSyncManager.syncTelemetry(appCtx, updated);
+                    MainActivity current = MainActivity.getInstance();
+                    if (current != null) current.onVehicleCommandCompleted(updated);
                 }
             });
             return;

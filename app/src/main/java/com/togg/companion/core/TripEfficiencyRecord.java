@@ -165,6 +165,133 @@ public final class TripEfficiencyRecord {
         return "Kabin: " + start + " → " + end;
     }
 
+    public static final class LatestVehicleSnapshot {
+        public final long vehicleMeasuredAtMs;
+        public final String drivingState;
+        public final Integer batterySoc;
+        public final Integer estimatedRangeKm;
+        public final Boolean isCharging;
+        public final double chargePowerKw;
+        public final Integer lowVoltageSoc;
+        public final Boolean isLocked;
+        public final double odometerKm;
+        public final double outsideTempC;
+        public final double cabinTempC;
+        public final double latitude;
+        public final double longitude;
+
+        public LatestVehicleSnapshot(
+                long vehicleMeasuredAtMs,
+                String drivingState,
+                Integer batterySoc,
+                Integer estimatedRangeKm,
+                Boolean isCharging,
+                double chargePowerKw,
+                Integer lowVoltageSoc,
+                Boolean isLocked,
+                double odometerKm,
+                double outsideTempC,
+                double cabinTempC,
+                double latitude,
+                double longitude) {
+            this.vehicleMeasuredAtMs = vehicleMeasuredAtMs;
+            this.drivingState = drivingState != null && !drivingState.isEmpty() ? drivingState : "UNKNOWN";
+            this.batterySoc = batterySoc;
+            this.estimatedRangeKm = estimatedRangeKm;
+            this.isCharging = isCharging;
+            this.chargePowerKw = chargePowerKw;
+            this.lowVoltageSoc = lowVoltageSoc;
+            this.isLocked = isLocked;
+            this.odometerKm = odometerKm;
+            this.outsideTempC = outsideTempC;
+            this.cabinTempC = cabinTempC;
+            this.latitude = latitude;
+            this.longitude = longitude;
+        }
+
+        public boolean hasUsableCoordinates() {
+            return Double.isFinite(latitude) && Double.isFinite(longitude)
+                    && latitude >= -90.0 && latitude <= 90.0
+                    && longitude >= -180.0 && longitude <= 180.0
+                    && !(latitude == 0.0 && longitude == 0.0);
+        }
+
+        public String formatMeasuredDateTr() {
+            if (vehicleMeasuredAtMs <= 0) return "—";
+            return new SimpleDateFormat("dd.MM.yyyy HH:mm", new Locale("tr", "TR"))
+                    .format(new Date(vehicleMeasuredAtMs));
+        }
+
+        public String formatDrivingStateTr() {
+            if ("DRIVING".equals(drivingState)) return "Sürüşte";
+            if ("PARKED".equals(drivingState)) return "Park Halinde";
+            return "Bilinmiyor";
+        }
+    }
+
+    public static final class CalibrationDistribution {
+        public final String supportedMethod;
+        public final boolean normalJustified;
+        public final int sampleCount;
+        public final double meanResidual;
+        public final double stdDevResidual;
+        public final double skewness;
+        public final double excessKurtosis;
+        public final double jarqueBera;
+
+        public CalibrationDistribution(
+                String supportedMethod,
+                boolean normalJustified,
+                int sampleCount,
+                double meanResidual,
+                double stdDevResidual,
+                double skewness,
+                double excessKurtosis,
+                double jarqueBera) {
+            this.supportedMethod = supportedMethod != null ? supportedMethod : "";
+            this.normalJustified = normalJustified;
+            this.sampleCount = Math.max(0, sampleCount);
+            this.meanResidual = meanResidual;
+            this.stdDevResidual = stdDevResidual;
+            this.skewness = skewness;
+            this.excessKurtosis = excessKurtosis;
+            this.jarqueBera = jarqueBera;
+        }
+
+        public String formatSummaryTr() {
+            Locale tr = new Locale("tr", "TR");
+            if (sampleCount <= 0) {
+                return "Kalibrasyon verisi henüz yeterli değil";
+            }
+            String methodTr = "NORMAL_CDF".equals(supportedMethod)
+                    ? "Normal Dağılım (CDF)"
+                    : "EMPIRICAL_PERCENTILE".equals(supportedMethod)
+                        ? "Ampirik Yüzdelik"
+                        : "Yetersiz";
+            String normalityTr = normalJustified ? "Normal dağılım doğrulandı" : "Normal dağılım doğrulanmadı";
+            StringBuilder sb = new StringBuilder();
+            sb.append(String.format(tr, "%d yolculuk · %s (%s)", sampleCount, methodTr, normalityTr));
+            if (Double.isFinite(meanResidual) && Double.isFinite(stdDevResidual)) {
+                sb.append(String.format(tr, "\nOrt. fark: %+.2f · Std sapma: %.2f kWh/100 km",
+                        meanResidual, stdDevResidual));
+            }
+            if (Double.isFinite(jarqueBera)) {
+                sb.append(String.format(tr, "\nJarque-Bera: %.2f", jarqueBera));
+            }
+            return sb.toString();
+        }
+    }
+
+    public static final class TripDetailPayload {
+        public final TripEfficiencyRecord trip;
+        public final CalibrationDistribution distribution;
+
+        public TripDetailPayload(TripEfficiencyRecord trip, CalibrationDistribution distribution) {
+            this.trip = trip;
+            this.distribution = distribution;
+        }
+    }
+
     public static final class BackendPollerStatus {
         public final String providerKind;
         public final String drivingState;
@@ -173,17 +300,26 @@ public final class TripEfficiencyRecord {
         public final boolean liveSecretsConfigured;
         public final List<String> missingSecrets;
         public final String lastErrorCode;
+        public final LatestVehicleSnapshot latestVehicle;
 
         public BackendPollerStatus(String providerKind, String drivingState,
                                    long lastVehicleMeasuredAtMs, String modelVersion) {
             this(providerKind, drivingState, lastVehicleMeasuredAtMs, modelVersion,
-                    true, Collections.emptyList(), "");
+                    true, Collections.emptyList(), "", null);
         }
 
         public BackendPollerStatus(String providerKind, String drivingState,
                                    long lastVehicleMeasuredAtMs, String modelVersion,
                                    boolean liveSecretsConfigured, List<String> missingSecrets,
                                    String lastErrorCode) {
+            this(providerKind, drivingState, lastVehicleMeasuredAtMs, modelVersion,
+                    liveSecretsConfigured, missingSecrets, lastErrorCode, null);
+        }
+
+        public BackendPollerStatus(String providerKind, String drivingState,
+                                   long lastVehicleMeasuredAtMs, String modelVersion,
+                                   boolean liveSecretsConfigured, List<String> missingSecrets,
+                                   String lastErrorCode, LatestVehicleSnapshot latestVehicle) {
             this.providerKind = providerKind != null ? providerKind : "synthetic";
             this.drivingState = drivingState != null ? drivingState : "UNKNOWN";
             this.lastVehicleMeasuredAtMs = lastVehicleMeasuredAtMs;
@@ -193,6 +329,7 @@ public final class TripEfficiencyRecord {
                     ? Collections.unmodifiableList(new ArrayList<>(missingSecrets))
                     : Collections.emptyList();
             this.lastErrorCode = lastErrorCode != null ? lastErrorCode : "";
+            this.latestVehicle = latestVehicle;
         }
 
         private String formatMissingSecretsLabel() {
@@ -274,6 +411,7 @@ public final class TripEfficiencyRecord {
                     if (!name.isEmpty()) missing.add(name);
                 }
             }
+            LatestVehicleSnapshot latest = parseLatestVehicleSnapshot(st.optJSONObject("latestVehicle"));
             status = new BackendPollerStatus(
                     st.optString("providerKind", "synthetic"),
                     st.optString("drivingState", "UNKNOWN"),
@@ -281,7 +419,8 @@ public final class TripEfficiencyRecord {
                     st.optString("modelVersion", ""),
                     st.optBoolean("liveSecretsConfigured", true),
                     missing,
-                    optNonNullString(st, "lastErrorCode"));
+                    optNonNullString(st, "lastErrorCode"),
+                    latest);
         } else {
             status = new BackendPollerStatus("synthetic", "UNKNOWN", 0L, "");
         }
@@ -289,12 +428,62 @@ public final class TripEfficiencyRecord {
     }
 
     public static TripEfficiencyRecord parseTripDetailPayload(String jsonBody) throws JSONException {
+        return parseTripDetailFullPayload(jsonBody).trip;
+    }
+
+    public static TripDetailPayload parseTripDetailFullPayload(String jsonBody) throws JSONException {
         JSONObject root = new JSONObject(jsonBody);
         JSONObject tripObj = root.optJSONObject("trip");
         if (tripObj == null) {
             throw new JSONException("Missing trip object in detail response");
         }
-        return parseTripObject(tripObj);
+        TripEfficiencyRecord trip = parseTripObject(tripObj);
+        CalibrationDistribution distribution = parseCalibrationDistribution(root.optJSONObject("distribution"));
+        return new TripDetailPayload(trip, distribution);
+    }
+
+    private static LatestVehicleSnapshot parseLatestVehicleSnapshot(JSONObject obj) {
+        if (obj == null) return null;
+        return new LatestVehicleSnapshot(
+                optLongOrZero(obj, "vehicleMeasuredAtMs"),
+                optNonNullString(obj, "drivingState"),
+                optNullableInt(obj, "batterySoc"),
+                optNullableInt(obj, "estimatedRangeKm"),
+                optNullableBoolean(obj, "isCharging"),
+                optFiniteDouble(obj, "chargePowerKw"),
+                optNullableInt(obj, "lowVoltageSoc"),
+                optNullableBoolean(obj, "isLocked"),
+                optFiniteDouble(obj, "odometerKm"),
+                optFiniteDouble(obj, "outsideTempC"),
+                optFiniteDouble(obj, "cabinTempC"),
+                optFiniteDouble(obj, "latitude"),
+                optFiniteDouble(obj, "longitude")
+        );
+    }
+
+    private static CalibrationDistribution parseCalibrationDistribution(JSONObject obj) {
+        if (obj == null) return null;
+        return new CalibrationDistribution(
+                optNonNullString(obj, "supportedMethod"),
+                obj.optBoolean("normalJustified", false),
+                obj.optInt("sampleCount", 0),
+                optFiniteDouble(obj, "meanResidual"),
+                optFiniteDouble(obj, "stdDevResidual"),
+                optFiniteDouble(obj, "skewness"),
+                optFiniteDouble(obj, "excessKurtosis"),
+                optFiniteDouble(obj, "jarqueBera")
+        );
+    }
+
+    private static Integer optNullableInt(JSONObject obj, String key) {
+        if (obj == null || obj.isNull(key) || !obj.has(key)) return null;
+        double v = obj.optDouble(key, Double.NaN);
+        return Double.isFinite(v) ? (int) Math.round(v) : null;
+    }
+
+    private static Boolean optNullableBoolean(JSONObject obj, String key) {
+        if (obj == null || obj.isNull(key) || !obj.has(key)) return null;
+        return obj.optBoolean(key);
     }
 
     public static TripEfficiencyRecord parseTripObject(JSONObject obj) throws JSONException {

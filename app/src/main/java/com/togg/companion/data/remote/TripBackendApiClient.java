@@ -40,6 +40,11 @@ public final class TripBackendApiClient {
         void onError(String message);
     }
 
+    public interface TripDetailFullCallback {
+        void onSuccess(TripEfficiencyRecord.TripDetailPayload detail);
+        void onError(String message);
+    }
+
     private final SecureTokenStorage storage;
 
     public TripBackendApiClient(SecureTokenStorage storage) {
@@ -68,6 +73,18 @@ public final class TripBackendApiClient {
 
     public void fetchTripDetail(String tripId, TripDetailCallback callback) {
         if (callback == null) return;
+        fetchTripDetailFull(tripId, new TripDetailFullCallback() {
+            @Override public void onSuccess(TripEfficiencyRecord.TripDetailPayload detail) {
+                callback.onSuccess(detail.trip);
+            }
+            @Override public void onError(String message) {
+                callback.onError(message);
+            }
+        });
+    }
+
+    public void fetchTripDetailFull(String tripId, TripDetailFullCallback callback) {
+        if (callback == null) return;
         if (tripId == null || tripId.trim().isEmpty()) {
             callback.onError("Geçersiz yolculuk kimliği.");
             return;
@@ -79,7 +96,7 @@ public final class TripBackendApiClient {
                 String token = requireApiToken(storage.getTripBackendToken());
                 String encodedId = URLEncoder.encode(trimmedId, StandardCharsets.UTF_8.name());
                 String body = executeReadOnlyGet(baseUrl + "/api/v1/trips/" + encodedId, token);
-                TripEfficiencyRecord detail = TripEfficiencyRecord.parseTripDetailPayload(body);
+                TripEfficiencyRecord.TripDetailPayload detail = TripEfficiencyRecord.parseTripDetailFullPayload(body);
                 callback.onSuccess(detail);
             } catch (IllegalArgumentException configError) {
                 callback.onError(configError.getMessage());

@@ -5,7 +5,7 @@
     <shortcut
         android:shortcutId="shortcut_lock"
         android:enabled="true"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="@drawable/ic_lock_glass"
         android:shortcutShortLabel="@string/shortcut_lock_short"
         android:shortcutLongLabel="@string/shortcut_lock_long">
         <intent
@@ -21,7 +21,7 @@
     <shortcut
         android:shortcutId="shortcut_unlock"
         android:enabled="true"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="@drawable/ic_unlock_glass"
         android:shortcutShortLabel="@string/shortcut_unlock_short"
         android:shortcutLongLabel="@string/shortcut_unlock_long">
         <intent
@@ -32,18 +32,18 @@
         </intent>
     </shortcut>
 
-    <!-- 3. Bagaj Kapağı Kontrolü -->
+    <!-- 3. Ön İklimlendirmeyi Başlat -->
     <shortcut
-        android:shortcutId="shortcut_trunk"
+        android:shortcutId="shortcut_climate_start"
         android:enabled="true"
-        android:icon="@drawable/ic_launcher_foreground"
-        android:shortcutShortLabel="@string/shortcut_trunk_short"
-        android:shortcutLongLabel="@string/shortcut_trunk_long">
+        android:icon="@drawable/ic_climate_glass"
+        android:shortcutShortLabel="@string/shortcut_climate_start_short"
+        android:shortcutLongLabel="@string/shortcut_climate_start_long">
         <intent
-            android:action="com.togg.companion.ACTION_TRUNK_TOGGLE"
+            android:action="com.togg.companion.ACTION_CLIMATE_START"
             android:targetPackage="com.togg.companion"
             android:targetClass="com.togg.companion.ui.ToggActionActivity">
-            <extra android:name="action_command" android:value="trunk" />
+            <extra android:name="action_command" android:value="climate_start" />
         </intent>
     </shortcut>
 
@@ -51,7 +51,7 @@
     <shortcut
         android:shortcutId="shortcut_locate"
         android:enabled="true"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="@drawable/ic_locate_glass"
         android:shortcutShortLabel="@string/shortcut_locate_short"
         android:shortcutLongLabel="@string/shortcut_locate_long">
         <intent

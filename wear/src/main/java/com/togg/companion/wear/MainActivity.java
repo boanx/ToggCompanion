@@ -59,12 +59,19 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
     private TextView tvDistanceBearing;
     private Button btnWalkToCar;
 
-    // 5. Dijital Anahtar
+    // 5. Uzaktan İklimlendirme
+    private TextView tvWatchClimateBadge;
+    private TextView tvWatchClimateTemp;
+    private Button btnWatchClimateStart;
+    private Button btnWatchClimateStop;
+
+    // 6. Dijital Anahtar
     private TextView tvWatchKeyBadge;
     private TextView tvWatchKeyDetails;
     private View layoutWatchKeyActions;
     private Button btnWatchKeyLock;
     private Button btnWatchKeyUnlock;
+    private Button btnWatchKeyTrunk;
 
     // Refresh Action
     private Button btnSyncRequest;
@@ -104,12 +111,19 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
         tvDistanceBearing = findViewById(R.id.tv_distance_bearing);
         btnWalkToCar = findViewById(R.id.btn_walk_to_car);
 
-        // 5. Dijital Anahtar
+        // 5. Uzaktan İklimlendirme
+        tvWatchClimateBadge = findViewById(R.id.tv_watch_climate_badge);
+        tvWatchClimateTemp = findViewById(R.id.tv_watch_climate_temp);
+        btnWatchClimateStart = findViewById(R.id.btn_watch_climate_start);
+        btnWatchClimateStop = findViewById(R.id.btn_watch_climate_stop);
+
+        // 6. Dijital Anahtar
         tvWatchKeyBadge = findViewById(R.id.tv_watch_key_badge);
         tvWatchKeyDetails = findViewById(R.id.tv_watch_key_details);
         layoutWatchKeyActions = findViewById(R.id.layout_watch_key_actions);
         btnWatchKeyLock = findViewById(R.id.btn_watch_key_lock);
         btnWatchKeyUnlock = findViewById(R.id.btn_watch_key_unlock);
+        btnWatchKeyTrunk = findViewById(R.id.btn_watch_key_trunk);
 
         btnSyncRequest = findViewById(R.id.btn_sync_request);
     }
@@ -119,6 +133,20 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
             vibrate(30);
             openWalkingNavigation();
         });
+
+        if (btnWatchClimateStart != null) {
+            btnWatchClimateStart.setOnClickListener(v -> {
+                vibrate(40);
+                sendPhoneAction("climate_start");
+            });
+        }
+
+        if (btnWatchClimateStop != null) {
+            btnWatchClimateStop.setOnClickListener(v -> {
+                vibrate(40);
+                sendPhoneAction("climate_stop");
+            });
+        }
 
         if (btnWatchKeyLock != null) {
             btnWatchKeyLock.setOnClickListener(v -> {
@@ -131,6 +159,13 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
             btnWatchKeyUnlock.setOnClickListener(v -> {
                 vibrate(40);
                 executeWatchDigitalKeyCommand("unlock");
+            });
+        }
+
+        if (btnWatchKeyTrunk != null) {
+            btnWatchKeyTrunk.setOnClickListener(v -> {
+                vibrate(40);
+                showTrunkConfirmDialog();
             });
         }
 
@@ -201,6 +236,7 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
             tvTiresSummary.setTextColor(getColor(R.color.text_muted));
             tvParkAddress.setText("Araç konumu alınmadı");
             tvDistanceBearing.setText("Konum verisi yok");
+            renderClimateUi(t, false);
             renderDigitalKeyUi();
             return;
         }
@@ -246,15 +282,45 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
         }
 
         // 4. Location & Navigation
-        tvParkAddress.setText(t.parkAddress != null ? t.parkAddress : "Konum alınıyor...");
-        if (lastWatchLocation != null) {
+        boolean hasCoords = hasUsableCoordinates(t.latitude, t.longitude);
+        tvParkAddress.setText(hasCoords && t.parkAddress != null && !t.parkAddress.trim().isEmpty()
+                ? t.parkAddress : (hasCoords ? "Konum alınıyor..." : "Araç konumu alınmadı"));
+        if (!hasCoords) {
+            tvDistanceBearing.setText("Konum verisi yok");
+        } else if (lastWatchLocation != null) {
             tvDistanceBearing.setText(t.calculateDistanceString(lastWatchLocation));
         } else {
             tvDistanceBearing.setText("Konum hazır (Haritada Aç)");
         }
+        btnWalkToCar.setAlpha(hasCoords ? 1.0f : 0.6f);
 
-        // 5. Dijital Anahtar Durumu
+        // 5. Uzaktan İklimlendirme
+        renderClimateUi(t, true);
+
+        // 6. Dijital Anahtar Durumu
         renderDigitalKeyUi();
+    }
+
+    private void renderClimateUi(WatchTelemetry t, boolean hasTelemetry) {
+        if (tvWatchClimateBadge == null || tvWatchClimateTemp == null) return;
+        if (!hasTelemetry || t == null) {
+            tvWatchClimateBadge.setText("--");
+            tvWatchClimateBadge.setTextColor(getColor(R.color.text_muted));
+            tvWatchClimateTemp.setText("Telefondan veri bekleniyor");
+            return;
+        }
+        if (t.climateActive) {
+            tvWatchClimateBadge.setText("AÇIK");
+            tvWatchClimateBadge.setTextColor(getColor(R.color.status_green));
+        } else {
+            tvWatchClimateBadge.setText("KAPALI");
+            tvWatchClimateBadge.setTextColor(getColor(R.color.text_muted));
+        }
+        String cabinStr = Double.isFinite(t.cabinTempC)
+                ? String.format(Locale.US, "%.1f°C", t.cabinTempC) : "—";
+        String targetStr = Double.isFinite(t.targetTempC)
+                ? String.format(Locale.US, "%.1f°C", t.targetTempC) : "22.0°C";
+        tvWatchClimateTemp.setText("Kabin: " + cabinStr + " • Hedef: " + targetStr);
     }
 
     private void renderDigitalKeyUi() {
@@ -282,6 +348,9 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
             if (btnWatchKeyUnlock != null) {
                 btnWatchKeyUnlock.setEnabled(key.canUnlock);
             }
+            if (btnWatchKeyTrunk != null) {
+                btnWatchKeyTrunk.setEnabled(key.canTrunk);
+            }
         } else if (key != null && !key.isValid()) {
             if (tvWatchKeyBadge != null) {
                 tvWatchKeyBadge.setText("SÜRESİ DOLDU");
@@ -307,13 +376,31 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
         }
     }
 
+    private void showTrunkConfirmDialog() {
+        WatchDataStore.WatchDigitalKey key = WatchDataStore.getDigitalKey(this);
+        if (key == null || !key.isValid() || !key.canTrunk) {
+            Toast.makeText(this, "Bagaj yetkili dijital anahtar yok!", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Bagaj Kontrolü")
+                .setMessage("Bagaj kapağı için işlem seçin:")
+                .setPositiveButton("Bagaj Aç", (d, w) -> executeWatchDigitalKeyCommand("trunk_open"))
+                .setNegativeButton("Bagaj Kapat", (d, w) -> executeWatchDigitalKeyCommand("trunk_close"))
+                .setNeutralButton("İptal", null)
+                .show();
+    }
+
     private void executeWatchDigitalKeyCommand(String cmd) {
         WatchDataStore.WatchDigitalKey key = WatchDataStore.getDigitalKey(this);
         if (key == null || !key.isValid()) {
             Toast.makeText(this, "Geçerli dijital anahtar yok!", Toast.LENGTH_SHORT).show();
             return;
         }
+        sendPhoneAction(cmd);
+    }
 
+    private void sendPhoneAction(String cmd) {
         Wearable.getNodeClient(this).getConnectedNodes().addOnSuccessListener(nodes -> {
             if (nodes != null && !nodes.isEmpty()) {
                 byte[] payload = cmd.getBytes(StandardCharsets.UTF_8);
@@ -397,7 +484,8 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
                     }
                     if (lastKnown != null) {
                         lastWatchLocation = lastKnown;
-                        if (currentTelemetry != null) {
+                        if (WatchDataStore.hasTelemetry(this) && currentTelemetry != null
+                                && hasUsableCoordinates(currentTelemetry.latitude, currentTelemetry.longitude)) {
                             tvDistanceBearing.setText(currentTelemetry.calculateDistanceString(lastWatchLocation));
                         }
                     }
@@ -415,7 +503,8 @@ public class MainActivity extends Activity implements WatchDataStore.OnDataChang
         @Override
         public void onLocationChanged(@NonNull Location location) {
             lastWatchLocation = location;
-            if (currentTelemetry != null) {
+            if (WatchDataStore.hasTelemetry(MainActivity.this) && currentTelemetry != null
+                    && hasUsableCoordinates(currentTelemetry.latitude, currentTelemetry.longitude)) {
                 tvDistanceBearing.setText(currentTelemetry.calculateDistanceString(lastWatchLocation));
             }
         }

@@ -27,14 +27,29 @@ public final class OdometerExportActivity extends Activity {
     private final Runnable refresh = new Runnable() {
         @Override public void run() { renderStatus(); handler.postDelayed(this, 2000); }
     };
+    @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        android.content.res.Configuration config = new android.content.res.Configuration(
+                newBase.getResources().getConfiguration());
+        config.uiMode = (config.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                | android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        super.attachBaseContext(newBase.createConfigurationContext(config));
+    }
+
     @Override public void onCreate(Bundle saved) {
+        setTheme(com.togg.companion.R.style.Theme_ToggCompanion_Dark);
         super.onCreate(saved);
         config = new OdometerExportStore(this);
         first = saved != null ? saved.getLong("first") : config.first();
         if (first <= 0) { Calendar c = Calendar.getInstance(); c.add(Calendar.MINUTE, 15); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0); first = c.getTimeInMillis(); }
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(20 * getResources().getDisplayMetrics().density); root.setPadding(pad,pad,pad,pad);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad, pad, pad);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            root.setPadding(pad, pad + insets.getSystemWindowInsetTop(), pad, pad + insets.getSystemWindowInsetBottom());
+            return insets;
+        });
         scroll.addView(root); setContentView(scroll);
         Button back = button(root, "Geri"); back.setOnClickListener(v -> finish());
         label(root, "Kilometre paylaşımı").setTextSize(24);

@@ -25,11 +25,23 @@ public final class WatchTelemetry implements Serializable {
     public final double longitude;
     public final String parkAddress;      // e.g. "Kadıköy, İstanbul"
     public final long timestamp;          // epoch millis
+    public final boolean climateActive;
+    public final double cabinTempC;
+    public final double targetTempC;
 
     public WatchTelemetry(
             int soc, int rangeKm, boolean isCharging, double chargePowerKw,
             int batt12vSoc, boolean batt12vAlert, boolean tiresNormal, String tiresSummary,
             double latitude, double longitude, String parkAddress, long timestamp) {
+        this(soc, rangeKm, isCharging, chargePowerKw, batt12vSoc, batt12vAlert, tiresNormal, tiresSummary,
+                latitude, longitude, parkAddress, timestamp, false, Double.NaN, 22.0);
+    }
+
+    public WatchTelemetry(
+            int soc, int rangeKm, boolean isCharging, double chargePowerKw,
+            int batt12vSoc, boolean batt12vAlert, boolean tiresNormal, String tiresSummary,
+            double latitude, double longitude, String parkAddress, long timestamp,
+            boolean climateActive, double cabinTempC, double targetTempC) {
         this.soc = Math.max(0, Math.min(100, soc));
         this.rangeKm = Math.max(0, rangeKm);
         this.isCharging = isCharging;
@@ -42,6 +54,9 @@ public final class WatchTelemetry implements Serializable {
         this.longitude = longitude;
         this.parkAddress = parkAddress != null ? parkAddress : "Konum alınıyor...";
         this.timestamp = Math.max(0, timestamp);
+        this.climateActive = climateActive;
+        this.cabinTempC = cabinTempC;
+        this.targetTempC = Double.isFinite(targetTempC) && targetTempC >= 15.0 && targetTempC <= 32.0 ? targetTempC : 22.0;
     }
 
     public static WatchTelemetry createDefault() {
@@ -49,7 +64,7 @@ public final class WatchTelemetry implements Serializable {
                 0, 0, false, 0.0,
                 0, false, true, "Henüz senkronize edilmedi",
                 0.0, 0.0, "Araç verisi telefondan bekleniyor",
-                0
+                0, false, Double.NaN, 22.0
         );
     }
 
@@ -68,8 +83,12 @@ public final class WatchTelemetry implements Serializable {
      * Calculates distance and compass direction arrow from user's current watch location.
      */
     public String calculateDistanceString(Location watchLocation) {
-        if (watchLocation == null || (latitude == 0.0 && longitude == 0.0)) {
-            return "Konum hazır";
+        if (!Double.isFinite(latitude) || !Double.isFinite(longitude)
+                || (latitude == 0.0 && longitude == 0.0)) {
+            return "Konum verisi yok";
+        }
+        if (watchLocation == null) {
+            return "Konum hazır (Haritada Aç)";
         }
         float[] results = new float[2];
         Location.distanceBetween(watchLocation.getLatitude(), watchLocation.getLongitude(), latitude, longitude, results);

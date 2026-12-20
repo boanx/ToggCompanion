@@ -6,6 +6,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -28,18 +30,22 @@ import java.util.Locale;
 
 /** Manual PlannedJourneys submission. No external app is opened by this screen. */
 public final class VehicleRouteDialog {
+    private static final long PASTE_OR_LINK_DEBOUNCE_MS = 150L;
+    private static final long TYPING_DEBOUNCE_MS = 650L;
+
     private final Activity activity;
     private final SecureTokenStorage storage;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LinearLayout content;
     private final EditText input;
     private final TextView status;
     private final TextView preview;
     private final RadioGroup targets;
     private final ProgressBar progress;
-    private final Button resolveButton;
     private final AlertDialog dialog;
     private GezRouteBridge.GezPoint resolved;
     private GezRouteBridge.GezPoint selected;
+    private Runnable pendingResolve;
     private int generation;
     private boolean resolving;
     private boolean sending;
@@ -57,7 +63,7 @@ public final class VehicleRouteDialog {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20), dp(8), dp(20), dp(16));
 
-        TextView explanation = text("Harita bağlantısı, adres veya koordinat girin. Hedefi kontrol edip doğrudan aracınıza gönderin.", 14);
+        TextView explanation = text("Harita bağlantısı, adres veya koordinat girin. Hedef otomatik çözümlenir; kontrol edip doğrudan aracınıza gönderin.", 14);
         add(explanation);
         String vehicle = storage.getPlate();
         TextView account = text("Companion aracı: " + (vehicle == null || vehicle.trim().isEmpty() ? storage.getVin() : vehicle)
@@ -72,19 +78,23 @@ public final class VehicleRouteDialog {
         if (prefill != null && !prefill.trim().isEmpty()) input.setText(prefill.trim());
         add(input);
 
-        status = text("Önce hedefi önizleyin.", 13);
+        status = text("Harita bağlantısı, adres veya koordinat yapıştırın; hedef otomatik çözümlenir.", 13);
         Button paste = button("Panodan yapıştır");
         paste.setOnClickListener(v -> {
             ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
             ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
             if (clip == null || clip.getItemCount() == 0) { status.setText("Pano boş."); return; }
             CharSequence value = clip.getItemAt(0).coerceToText(activity);
-            if (value != null) input.setText(value);
+            if (value != null && !value.toString().trim().isEmpty()) {
+                input.setText(value.toString().trim());
+                input.setSelection(input.getText().length());
+                cancelPendingResolve();
+                resolve();
+            } else {
+                status.setText("Panoda metin bulunamadı.");
+            }
         });
         add(paste);
-        resolveButton = button("Hedefi önizle");
-        resolveButton.setOnClickListener(v -> resolve());
-        add(resolveButton);
 
         progress = new ProgressBar(activity);
         progress.setVisibility(View.GONE);
@@ -112,18 +122,32 @@ public final class VehicleRouteDialog {
         dialog.setOnShowListener(ignored -> {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> send());
             updateSendButton();
-            if (input.getText().length() > 0) resolve();
+            if (input.getText().toString().trim().length() > 0) resolve();
         });
-        dialog.setOnDismissListener(ignored -> generation++);
+        dialog.setOnDismissListener(ignored -> {
+            generation++;
+            cancelPendingResolve();
+            mainHandler.removeCallbacksAndMessages(null);
+        });
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 generation++;
+                cancelPendingResolve();
                 resolved = null; selected = null; accepted = false; resolving = false;
                 targets.removeAllViews(); preview.setText(""); progress.setVisibility(View.GONE);
-                status.setText("Hedef değişti. Yeniden önizleyin.");
-                resolveButton.setEnabled(true);
+                String text = s == null ? "" : s.toString().trim();
+                if (text.isEmpty()) {
+                    status.setText("Harita bağlantısı, adres veya koordinat yapıştırın; hedef otomatik çözümlenir.");
+                    updateSendButton();
+                    return;
+                }
+                status.setText("Hedef otomatik çözümleniyor…");
                 updateSendButton();
+                long delay = looksImmediateTarget(text, count - before)
+                        ? PASTE_OR_LINK_DEBOUNCE_MS : TYPING_DEBOUNCE_MS;
+                pendingResolve = VehicleRouteDialog.this::resolve;
+                mainHandler.postDelayed(pendingResolve, delay);
             }
             @Override public void afterTextChanged(Editable s) { }
         });
@@ -131,20 +155,44 @@ public final class VehicleRouteDialog {
 
     private AlertDialog open() { dialog.show(); return dialog; }
 
+    private void cancelPendingResolve() {
+        if (pendingResolve != null) {
+            mainHandler.removeCallbacks(pendingResolve);
+            pendingResolve = null;
+        }
+    }
+
+    private static boolean looksImmediateTarget(String text, int delta) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (delta > 6 || lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("geo:") || lower.startsWith("google.navigation:")
+                || lower.contains("maps.app.goo.gl") || lower.contains("google.com/maps")
+                || lower.contains("abetterrouteplanner.com")) {
+            return true;
+        }
+        return text.matches(".*-?\\d{1,3}\\.\\d+\\s*,\\s*-?\\d{1,3}\\.\\d+.*");
+    }
+
     private void resolve() {
-        if (resolving || sending) return;
+        if (sending || !active()) return;
+        cancelPendingResolve();
         String source = input.getText().toString().trim();
-        if (source.isEmpty()) { status.setText("Bir hedef girin."); return; }
+        if (source.isEmpty()) {
+            status.setText("Bir hedef girin.");
+            progress.setVisibility(View.GONE);
+            updateSendButton();
+            return;
+        }
         final int requestGeneration = ++generation;
-        resolved = null; selected = null; accepted = false;
-        targets.removeAllViews(); preview.setText(""); resolving = true;
-        resolveButton.setEnabled(false); progress.setVisibility(View.VISIBLE);
+        resolved = null; selected = null; accepted = false; resolving = true;
+        targets.removeAllViews(); preview.setText("");
+        progress.setVisibility(View.VISIBLE);
         status.setText("Hedef çözümleniyor…"); updateSendButton();
         // Geocoder needs only an application context; do not retain an Activity in worker code.
         GezRouteBridge.resolveAsync(activity.getApplicationContext(), source, new GezRouteBridge.Callback() {
             @Override public void onResolved(GezRouteBridge.GezPoint point) {
                 if (!active() || requestGeneration != generation) return;
-                resolving = false; resolveButton.setEnabled(true); progress.setVisibility(View.GONE);
+                resolving = false; progress.setVisibility(View.GONE);
                 resolved = point; selected = point;
                 showPreview();
                 status.setText(canSend() ? "Hedef hazır. Göndermeden önce adı ve koordinatları kontrol edin."
@@ -153,7 +201,7 @@ public final class VehicleRouteDialog {
             }
             @Override public void onError(String error) {
                 if (!active() || requestGeneration != generation) return;
-                resolving = false; resolveButton.setEnabled(true); progress.setVisibility(View.GONE);
+                resolving = false; progress.setVisibility(View.GONE);
                 status.setText(AppLog.userMessage(activity, "ROUTE", error, "Hedef bulunamadı. Bağlantıyı veya adresi kontrol edin.")); updateSendButton();
             }
         });
@@ -238,7 +286,7 @@ public final class VehicleRouteDialog {
         send.setText(sending ? "Gönderiliyor…" : accepted ? "Gönderim kabul edildi" : "Akıllı cihazıma aktar");
     }
     private void setEditingEnabled(boolean enabled) {
-        input.setEnabled(enabled); resolveButton.setEnabled(enabled);
+        input.setEnabled(enabled);
         for (int i = 0; i < content.getChildCount(); i++) {
             View view = content.getChildAt(i);
             if (view instanceof Button) view.setEnabled(enabled);

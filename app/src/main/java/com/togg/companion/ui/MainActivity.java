@@ -212,6 +212,9 @@ public final class MainActivity extends Activity {
     private boolean isDefrostActive = false;
     private boolean isHeadlightsOn = false;
     private boolean climateCommandPending = false;
+    private boolean hasLiveClimateReadback = false;
+    private long lastClimateUpdateElapsedMs = 0L;
+    private TextView homeLocationAddressTv;
     private String climateStatusDetail = "";
     private double currentTargetTemp = ClimateControlStatus.DEFAULT_TEMP_C;
     private VehicleTelemetry currentTelemetry;
@@ -293,8 +296,11 @@ public final class MainActivity extends Activity {
         renderQuickActionsBar();
         updateEmotorCard();
 
-        // Load cached telemetry if present, otherwise fetch fresh/demo data
-        VehicleTelemetry cached = dbHelper.getLatest();
+        // Load full cached telemetry if present, otherwise fall back to SQLite snapshot
+        VehicleTelemetry cached = storage.getActiveTelemetry();
+        if (cached != null && !storage.getVin().equalsIgnoreCase(cached.vin)) cached = null;
+        if (cached == null) cached = dbHelper.getLatest();
+        if (cached != null && !storage.getVin().equalsIgnoreCase(cached.vin)) cached = null;
         if (cached != null) {
             boolean oldDemoLocation = cached.latitude == 39.925054 && cached.longitude == 32.834755
                     && (cached.parkAddress == null || cached.parkAddress.toLowerCase(Locale.ROOT).contains("belirleniyor"));
@@ -328,6 +334,7 @@ public final class MainActivity extends Activity {
         }
         refreshTelemetry();
 
+        handleActionIntent(getIntent());
         handleDigitalKeyIntent(getIntent());
         handleGezShareIntent(getIntent());
     }
@@ -337,7 +344,10 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent != null && intent.getBooleanExtra(EXTRA_DIRECTIONS, false)) selectTab(TAB_DIRECTIONS);
-        if (intent != null && ACTION_WIDGET_REFRESH.equals(intent.getAction())) refreshTelemetry();
+        if (intent != null && (ACTION_WIDGET_REFRESH.equals(intent.getAction())
+                || intent.getBooleanExtra("auto_refresh", false))) {
+            refreshTelemetry();
+        }
         handleActionIntent(intent);
         handleDigitalKeyIntent(intent);
         handleGezShareIntent(intent);
@@ -692,33 +702,74 @@ public final class MainActivity extends Activity {
     private void renderQuickActionsBar() {
         if (llQuickActionsRow == null) return;
         llQuickActionsRow.removeAllViews();
-        String[] keys = {"lock", "trunk", "climate"};
-        String[] labels = {"Kap\u0131 Kilidi", "Bagaj", "Klima"};
-        int[] icons = {R.drawable.ic_lock_glass, R.drawable.ic_trunk_glass, R.drawable.ic_climate_glass};
+        llQuickActionsRow.setOnLongClickListener(v -> {
+            showQuickActionsEditorDialog();
+            return true;
+        });
+        String[] keys = {"lock", "trunk", "climate", "route", "locate"};
+        String[] labels = {"Kap\u0131 Kilidi", "Bagaj", "Klima", "Rota Aktar", "Konum"};
+        int[] icons = {
+                R.drawable.ic_lock_glass,
+                R.drawable.ic_trunk_glass,
+                R.drawable.ic_climate_glass,
+                R.drawable.ic_route_glass,
+                R.drawable.ic_locate_glass
+        };
         String[] actions = storage.getQuickActionsOrder().split(",");
+        List<Integer> enabledIndices = new ArrayList<>();
+        List<String> enabledKeys = new ArrayList<>();
         for (String raw : actions) {
             String act = raw.trim().toLowerCase(Locale.ROOT);
             int index = Arrays.asList(keys).indexOf(act);
-            if (index < 0) continue;
+            if (index >= 0 && !enabledKeys.contains(act)) {
+                enabledKeys.add(act);
+                enabledIndices.add(index);
+            }
+        }
+        int activeCount = enabledIndices.size();
+        boolean compact = activeCount > 3;
+        int circlePx = dpToPx(compact ? 54 : 64);
+        int glyphPx = dpToPx(compact ? 22 : 24);
+        int hMargin = dpToPx(compact ? 3 : 8);
+        for (int pos = 0; pos < activeCount; pos++) {
+            final String act = enabledKeys.get(pos);
+            int index = enabledIndices.get(pos);
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
-            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(dpToPx(100), ViewGroup.LayoutParams.WRAP_CONTENT);
-            itemLp.setMargins(dpToPx(8), 0, dpToPx(8), 0); item.setLayoutParams(itemLp);
+            LinearLayout.LayoutParams itemLp = compact
+                    ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f)
+                    : new LinearLayout.LayoutParams(dpToPx(100), ViewGroup.LayoutParams.WRAP_CONTENT);
+            itemLp.setMargins(hMargin, 0, hMargin, 0);
+            item.setLayoutParams(itemLp);
             FrameLayout iconSurface = new FrameLayout(this);
             iconSurface.setBackgroundResource(R.drawable.btn_action_circle);
             ImageView glyph = new ImageView(this);
             glyph.setImageResource(icons[index]);
-            FrameLayout.LayoutParams glyphLp = new FrameLayout.LayoutParams(dpToPx(24), dpToPx(24), Gravity.CENTER);
+            FrameLayout.LayoutParams glyphLp = new FrameLayout.LayoutParams(glyphPx, glyphPx, Gravity.CENTER);
             iconSurface.addView(glyph, glyphLp);
             View icon = iconSurface;
-            item.addView(icon, new LinearLayout.LayoutParams(dpToPx(64), dpToPx(64)));
-            TextView label = new TextView(this); label.setText(labels[index]); label.setTextSize(12); label.setTextColor(getColor(R.color.text_secondary)); label.setGravity(Gravity.CENTER); label.setPadding(0, dpToPx(8), 0, 0);
+            item.addView(icon, new LinearLayout.LayoutParams(circlePx, circlePx));
+            TextView label = new TextView(this);
+            label.setText(labels[index]);
+            label.setTextSize(compact ? 10.5f : 12f);
+            label.setMaxLines(2);
+            label.setTextColor(getColor(R.color.text_secondary));
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, dpToPx(compact ? 6 : 8), 0, 0);
             item.addView(label);
             icon.setOnClickListener(v -> dispatchQuickAction(act));
+            icon.setOnLongClickListener(v -> {
+                showQuickActionsEditorDialog();
+                return true;
+            });
             icon.setContentDescription(labels[index]);
             icon.setFocusable(true);
             item.setOnClickListener(v -> dispatchQuickAction(act));
+            item.setOnLongClickListener(v -> {
+                showQuickActionsEditorDialog();
+                return true;
+            });
             llQuickActionsRow.addView(item);
         }
         updateEmotorCard();
@@ -755,6 +806,7 @@ public final class MainActivity extends Activity {
             case "lock": toggleDoorLock(); break;
             case "trunk": confirmAndToggleTrunk(); break;
             case "locate": openNavigationToCar(); break;
+            case "route": showSendToGezDialog(null); break;
             case "climate": toggleClimate(); break;
             case "defrost": toggleDefrost(); break;
             case "headlights": case "drive_mode":
@@ -763,130 +815,138 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showQuickActionsCustomizerDialog() {
-        final String[] keys = {"lock", "trunk", "climate"};
-        final String[] labels = {"Kap\u0131 Kilidi \uD83D\uDD12", "Bagaj \uD83D\uDE97", "Klima \u2744\uFE0F"};
-        Set<String> selected = new HashSet<>(Arrays.asList(storage.getQuickActionsOrder().split(",")));
-        boolean[] checked = new boolean[keys.length];
-        for (int i = 0; i < keys.length; i++) checked[i] = selected.contains(keys[i]);
-        new AlertDialog.Builder(this).setTitle("Hızlı İşlemleri Düzenle").setMultiChoiceItems(labels, checked, (d, which, value) -> checked[which] = value)
-                .setPositiveButton("Kaydet", (d, which) -> { StringBuilder order = new StringBuilder(); for (int i = 0; i < keys.length; i++) if (checked[i]) { if (order.length() > 0) order.append(','); order.append(keys[i]); } storage.setQuickActionsOrder(order.toString()); renderQuickActionsBar(); })
-                .setNegativeButton("İptal", null).show();
-    }
-
     static class ActionItem {
         final String key;
         final String title;
-        ActionItem(String key, String title) {
+        boolean visible;
+        ActionItem(String key, String title, boolean visible) {
             this.key = key;
             this.title = title;
+            this.visible = visible;
         }
     }
 
-    private void showQuickActionsReorderDialog() {
+    private void showQuickActionsEditorDialog() {
         if (isFinishing() || isDestroyed()) return;
 
-        String orderStr = storage.getQuickActionsOrder();
-        List<String> currentOrder = new ArrayList<>(Arrays.asList(orderStr.split(",")));
         Map<String, String> nameMap = new LinkedHashMap<>();
-        nameMap.put("lock", " Kapı Kilidi");
-        nameMap.put("trunk", " Bagaj Kapağı");
-        nameMap.put("climate", " Uzaktan Klima");
+        nameMap.put("lock", "Kapı Kilidi");
+        nameMap.put("trunk", "Bagaj Kapağı");
+        nameMap.put("climate", "Uzaktan Klima");
+        nameMap.put("route", "Rota Aktar");
+        nameMap.put("locate", "Aracımın Konumu");
 
+        Set<String> enabledSet = new HashSet<>();
         List<ActionItem> items = new ArrayList<>();
-        for (String k : currentOrder) {
-            String key = k.trim().toLowerCase(Locale.ROOT);
-            if (nameMap.containsKey(key)) {
-                items.add(new ActionItem(key, nameMap.get(key)));
+        for (String raw : storage.getQuickActionsOrder().split(",")) {
+            String key = raw.trim().toLowerCase(Locale.ROOT);
+            if (nameMap.containsKey(key) && enabledSet.add(key)) {
+                items.add(new ActionItem(key, nameMap.get(key), true));
             }
         }
-        for (Map.Entry<String, String> e : nameMap.entrySet()) {
-            boolean exists = false;
-            for (ActionItem it : items) {
-                if (it.key.equals(e.getKey())) { exists = true; break; }
+        for (Map.Entry<String, String> entry : nameMap.entrySet()) {
+            if (!enabledSet.contains(entry.getKey())) {
+                items.add(new ActionItem(entry.getKey(), entry.getValue(), false));
             }
-            if (!exists) items.add(new ActionItem(e.getKey(), e.getValue()));
         }
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("ϟ Hızlı Komut Buton Sıralaması");
 
         ScrollView sv = new ScrollView(this);
         LinearLayout listLayout = new LinearLayout(this);
         listLayout.setOrientation(LinearLayout.VERTICAL);
-        listLayout.setPadding(dpToPx(16), dpToPx(10), dpToPx(16), dpToPx(10));
+        listLayout.setPadding(dpToPx(18), dpToPx(12), dpToPx(18), dpToPx(12));
+        sv.addView(listLayout);
 
         Runnable[] refreshList = new Runnable[1];
         refreshList[0] = () -> {
             listLayout.removeAllViews();
+            TextView desc = new TextView(this);
+            desc.setText("Görünmesini istediğiniz hızlı komut butonlarını seçin ve ▲ ▼ butonlarıyla sıralayın (en az 1 buton seçili olmalı):");
+            desc.setTextColor(getColor(R.color.text_secondary));
+            desc.setTextSize(12);
+            desc.setPadding(0, 0, 0, dpToPx(10));
+            listLayout.addView(desc);
+
             for (int i = 0; i < items.size(); i++) {
                 final int pos = i;
-                ActionItem it = items.get(pos);
+                final ActionItem it = items.get(pos);
 
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dpToPx(6), 0, dpToPx(6));
+                row.setPadding(0, dpToPx(4), 0, dpToPx(4));
+
+                CheckBox cb = new CheckBox(this);
+                cb.setChecked(it.visible);
+                cb.setOnCheckedChangeListener((btn, isChecked) -> it.visible = isChecked);
+                row.addView(cb);
 
                 TextView tv = new TextView(this);
-                tv.setText((pos + 1) + ". " + it.title);
-                tv.setTextSize(14);
+                tv.setText(it.title);
+                tv.setTextSize(13.5f);
                 tv.setTextColor(getColor(R.color.text_primary));
-                LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
-                tv.setLayoutParams(tvLp);
+                tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
                 row.addView(tv);
 
-                if (pos > 0) {
-                    Button upBtn = new Button(this);
-                    upBtn.setText("▲");
-                    upBtn.setTextSize(12);
-                    upBtn.setBackgroundResource(R.drawable.badge_pill);
-                    upBtn.setTextColor(getColor(R.color.accent_togg));
-                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dpToPx(42), dpToPx(36));
-                    bLp.setMarginEnd(dpToPx(4));
-                    upBtn.setLayoutParams(bLp);
-                    upBtn.setOnClickListener(v -> {
+                Button upBtn = new Button(this);
+                upBtn.setText("▲");
+                upBtn.setTextSize(12);
+                upBtn.setEnabled(pos > 0);
+                upBtn.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(42), dpToPx(38)));
+                upBtn.setOnClickListener(v -> {
+                    if (pos > 0) {
                         Collections.swap(items, pos, pos - 1);
                         refreshList[0].run();
-                    });
-                    row.addView(upBtn);
-                }
+                    }
+                });
+                row.addView(upBtn);
 
-                if (pos < items.size() - 1) {
-                    Button downBtn = new Button(this);
-                    downBtn.setText("▼");
-                    downBtn.setTextSize(12);
-                    downBtn.setBackgroundResource(R.drawable.badge_pill);
-                    downBtn.setTextColor(getColor(R.color.accent_togg));
-                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dpToPx(42), dpToPx(36));
-                    downBtn.setLayoutParams(bLp);
-                    downBtn.setOnClickListener(v -> {
+                Button downBtn = new Button(this);
+                downBtn.setText("▼");
+                downBtn.setTextSize(12);
+                downBtn.setEnabled(pos < items.size() - 1);
+                downBtn.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(42), dpToPx(38)));
+                downBtn.setOnClickListener(v -> {
+                    if (pos < items.size() - 1) {
                         Collections.swap(items, pos, pos + 1);
                         refreshList[0].run();
-                    });
-                    row.addView(downBtn);
-                }
+                    }
+                });
+                row.addView(downBtn);
 
                 listLayout.addView(row);
             }
         };
 
         refreshList[0].run();
-        sv.addView(listLayout);
-        builder.setView(sv);
-
-        builder.setPositiveButton("Kaydet", (dialog, which) -> {
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Hızlı Komut Butonlarını Düzenle")
+                .setView(sv)
+                .setPositiveButton("Kaydet", null)
+                .setNeutralButton("Varsayılan", (d, which) -> {
+                    storage.setQuickActionsOrder(SecureTokenStorage.DEFAULT_QUICK_ACTIONS);
+                    renderQuickActionsBar();
+                    Toast.makeText(this, "Hızlı komut butonları varsayılana sıfırlandı.", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("İptal", null)
+                .create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < items.size(); i++) {
-                if (i > 0) sb.append(",");
-                sb.append(items.get(i).key);
+            for (ActionItem it : items) {
+                if (it.visible) {
+                    if (sb.length() > 0) sb.append(",");
+                    sb.append(it.key);
+                }
+            }
+            if (sb.length() == 0) {
+                Toast.makeText(this, "En az bir hızlı komut butonu seçili olmalıdır.", Toast.LENGTH_SHORT).show();
+                return;
             }
             storage.setQuickActionsOrder(sb.toString());
             renderQuickActionsBar();
-            Toast.makeText(this, "Buton yerleşimi kaydedildi", Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+            Toast.makeText(this, "Hızlı komut butonları kaydedildi.", Toast.LENGTH_SHORT).show();
         });
-        builder.setNegativeButton("İptal", null);
-        builder.show();
     }
 
     private void toggleDoorLock() {
@@ -939,6 +999,8 @@ public final class MainActivity extends Activity {
             isClimateActive = updated.isClimateActive;
             if (Double.isFinite(updated.targetHvacCelsius) && updated.targetHvacCelsius >= 15.0) {
                 currentTargetTemp = ClimateControlStatus.clampTemperature(updated.targetHvacCelsius);
+                hasLiveClimateReadback = true;
+                lastClimateUpdateElapsedMs = android.os.SystemClock.elapsedRealtime();
             }
             dbHelper.insert(updated);
             storage.saveActiveTelemetry(updated);
@@ -1228,6 +1290,8 @@ public final class MainActivity extends Activity {
         if (status != null) {
             isClimateActive = status.active;
             currentTargetTemp = status.targetOrDefault(currentTargetTemp);
+            hasLiveClimateReadback = true;
+            lastClimateUpdateElapsedMs = android.os.SystemClock.elapsedRealtime();
             storage.setClimateTargetTemp(currentTargetTemp);
             if (currentTelemetry != null) {
                 currentTelemetry = currentTelemetry.withClimate(currentTargetTemp, isClimateActive, isDefrostActive);
@@ -1259,10 +1323,14 @@ public final class MainActivity extends Activity {
                     if (status.hasTemperature) {
                         currentTargetTemp = status.targetTemperatureCelsius;
                     }
+                    hasLiveClimateReadback = true;
+                    lastClimateUpdateElapsedMs = android.os.SystemClock.elapsedRealtime();
                     climateStatusDetail = "";
                     if (currentTelemetry != null) {
                         currentTelemetry = currentTelemetry.withClimate(currentTargetTemp, isClimateActive, currentTelemetry.isDefrostActive);
                         storage.saveActiveTelemetry(currentTelemetry);
+                        ToggAppWidgetProvider.updateAllWidgets(MainActivity.this);
+                        WearSyncManager.syncTelemetry(MainActivity.this, currentTelemetry);
                     }
                     if (tvTargetHvac != null) tvTargetHvac.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
                     if (tvControlTargetTemp != null) tvControlTargetTemp.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
@@ -1332,11 +1400,21 @@ public final class MainActivity extends Activity {
         apiClient.fetchTelemetry(new TvaApiClient.TelemetryCallback() {
             @Override
             public void onSuccess(VehicleTelemetry telemetry, boolean isLive) {
-                final VehicleTelemetry updatedTelemetry = telemetry != null ? telemetry : currentTelemetry;
-                if (updatedTelemetry == null) {
+                VehicleTelemetry incoming = telemetry != null ? telemetry : currentTelemetry;
+                if (incoming == null) {
                     runOnUiThread(() -> { swipeRefresh.setRefreshing(false); tvSyncStatus.setText("VERİ YOK"); });
                     return;
                 }
+                if (hasLiveClimateReadback && !Double.isFinite(incoming.targetHvacCelsius)) {
+                    incoming = incoming.withClimate(currentTargetTemp, isClimateActive, incoming.isDefrostActive);
+                } else if (!hasLiveClimateReadback && !Double.isFinite(incoming.targetHvacCelsius)
+                        && currentTelemetry != null && storage.getVin().equalsIgnoreCase(currentTelemetry.vin)
+                        && currentTelemetry.isClimateActive) {
+                    incoming = incoming.withClimate(
+                            Double.isFinite(currentTelemetry.targetHvacCelsius) ? currentTelemetry.targetHvacCelsius : currentTargetTemp,
+                            true, incoming.isDefrostActive);
+                }
+                final VehicleTelemetry updatedTelemetry = incoming;
                 currentTelemetry = updatedTelemetry;
                 dbHelper.insert(updatedTelemetry);
                 storage.saveActiveTelemetry(updatedTelemetry);
@@ -1423,7 +1501,8 @@ public final class MainActivity extends Activity {
             tvBatteryCapacity.setText(String.format("%.1f kWh", t.batteryTotalCapacityKwh));
         }
         if (tvLastChargeKwh != null) {
-            tvLastChargeKwh.setText(String.format("+%.1f kWh", t.lastChargeEnergyKwh));
+            tvLastChargeKwh.setText(Double.isFinite(t.lastChargeEnergyKwh)
+                    ? String.format(Locale.US, "+%.1f kWh", t.lastChargeEnergyKwh) : "—");
         }
         if (tvBatteryDiagnostics != null) {
             List<String> battInfo = new ArrayList<>();
@@ -1450,7 +1529,8 @@ public final class MainActivity extends Activity {
             tv12vSoc.setTextColor(getColor(R.color.status_green));
         }
         if (tv12vVolts != null) {
-            tv12vVolts.setText(String.format("Voltaj: %.1f V", t.lowVoltage12vVolts));
+            tv12vVolts.setText(Double.isFinite(t.lowVoltage12vVolts)
+                    ? String.format(Locale.US, "Voltaj: %.1f V", t.lowVoltage12vVolts) : "Voltaj: —");
         }
 
         // 3. Lastikler & TPMS (PSI olarak gösterim)
@@ -1595,8 +1675,12 @@ public final class MainActivity extends Activity {
 
         if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
             parsedKey = DigitalKeyManager.parseFromUri(intent.getData());
-        } else if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(intent.getType())) {
+        } else if (Intent.ACTION_SEND.equals(action)) {
             String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (sharedText == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
+                CharSequence clipText = intent.getClipData().getItemAt(0).coerceToText(this);
+                if (clipText != null) sharedText = clipText.toString();
+            }
             if (sharedText != null) {
                 parsedKey = DigitalKeyManager.parseFromInput(sharedText);
             }
@@ -1793,10 +1877,10 @@ public final class MainActivity extends Activity {
                     new VehicleTelemetry.TripData(currentTelemetry.lastTripDistanceKm, currentTelemetry.lastTripDurationMin, currentTelemetry.lastTripAvgConsumption, currentTelemetry.lastTripAvgSpeed);
         } else if (selectedTripType == 1) {
             trip = currentTelemetry.lastChargeTrip != null ? currentTelemetry.lastChargeTrip :
-                    new VehicleTelemetry.TripData(85.0, 110, 17.2, 54);
+                    new VehicleTelemetry.TripData(0.0, 0, 0.0, 0);
         } else {
             trip = currentTelemetry.myTrip != null ? currentTelemetry.myTrip :
-                    new VehicleTelemetry.TripData(currentTelemetry.odometerKm, 14500, 17.8, 56);
+                    new VehicleTelemetry.TripData(0.0, 0, 0.0, 0);
         }
 
         if (tvTripDist != null) {
@@ -1812,7 +1896,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (tvTripConsumption != null) {
-            tvTripConsumption.setText(String.format(Locale.US, "%.1f kWh", trip.avgConsumption));
+            tvTripConsumption.setText(String.format(Locale.US, "%.1f kWh/100 km", trip.avgConsumption));
         }
         if (tvTripSpeed != null) {
             tvTripSpeed.setText(String.format(Locale.getDefault(), "%d km/s", trip.avgSpeed));
@@ -1872,10 +1956,12 @@ public final class MainActivity extends Activity {
                             currentTelemetry = currentTelemetry.withLocation(lat, lon, finalRes);
                             storage.saveActiveTelemetry(currentTelemetry);
                             dbHelper.insert(currentTelemetry);
+                            WearSyncManager.syncTelemetry(MainActivity.this, currentTelemetry);
                         }
                         ToggAppWidgetProvider.updateAllWidgets(MainActivity.this);
                         runOnUiThread(() -> {
                             if (tvParkAddress != null) tvParkAddress.setText(finalRes);
+                            if (homeLocationAddressTv != null) homeLocationAddressTv.setText(finalRes);
                         });
                         return;
                     }
@@ -1922,6 +2008,7 @@ public final class MainActivity extends Activity {
         if (homeCardsContainer == null) return;
         homeCardsContainer.removeAllViews();
         abrpHomeStatus = null;
+        homeLocationAddressTv = null;
         VehicleTelemetry t = currentTelemetry;
         if (t == null) return;
 
@@ -2080,8 +2167,9 @@ public final class MainActivity extends Activity {
             }
             case CARD_12V: {
 
+                boolean hasVolts = Double.isFinite(t.lowVoltage12vVolts);
                 TextView vTv = new TextView(this);
-                vTv.setText(String.format(Locale.US, "%.1f V", t.lowVoltage12vVolts));
+                vTv.setText(hasVolts ? String.format(Locale.US, "%.1f V", t.lowVoltage12vVolts) : "%" + t.lowVoltage12vPercent);
                 vTv.setTextColor(getColor(R.color.text_primary));
                 vTv.setTextSize(34);
                 vTv.setTypeface(null, Typeface.BOLD);
@@ -2091,7 +2179,7 @@ public final class MainActivity extends Activity {
                 card.addView(vTv);
 
                 TextView socTv = new TextView(this);
-                socTv.setText("%" + t.lowVoltage12vPercent + " Kapasite");
+                socTv.setText(hasVolts ? "%" + t.lowVoltage12vPercent + " Kapasite" : "Voltaj: —");
                 socTv.setTextColor(getColor(R.color.accent_purple));
                 socTv.setTextSize(16);
                 socTv.setTypeface(null, Typeface.BOLD);
@@ -2136,10 +2224,11 @@ public final class MainActivity extends Activity {
                 card.addView(cabinTv);
 
                 TextView outdoorTv = new TextView(this);
-                outdoorTv.setText(Double.isFinite(t.outdoorTempCelsius)
-                        ? String.format(Locale.US, "Dış Ortam: %.1f°C", t.outdoorTempCelsius) : "Dış Ortam: —");
-                outdoorTv.setTextColor(getColor(R.color.text_muted));
-                outdoorTv.setTextSize(13);
+                String outText = Double.isFinite(t.outdoorTempCelsius)
+                        ? String.format(Locale.US, "Dış: %.1f°C", t.outdoorTempCelsius) : "Dış: —";
+                outdoorTv.setText((isClimateActive ? "İklim: Açık" : "İklim: Kapalı") + "  •  " + outText);
+                outdoorTv.setTextColor(getColor(isClimateActive ? R.color.status_green : R.color.text_muted));
+                outdoorTv.setTextSize(12);
                 outdoorTv.setPadding(0, dpToPx(4), 0, 0);
                 outdoorTv.setGravity(Gravity.CENTER);
                 outdoorTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2150,7 +2239,7 @@ public final class MainActivity extends Activity {
             }
             case CARD_DRIVE: {
                 VehicleTelemetry.TripData trip = t.myTrip != null ? t.myTrip : (t.currentTrip != null ? t.currentTrip :
-                        new VehicleTelemetry.TripData(t.odometerKm, 14500, 17.8, 56));
+                        new VehicleTelemetry.TripData(0.0, 0, 0.0, 0));
                 int h = trip.durationMinutes / 60;
                 int m = trip.durationMinutes % 60;
                 String durStr = (h > 0) ? String.format(Locale.getDefault(), "%d sa %d dk", h, m) : String.format(Locale.getDefault(), "%d dk", m);
@@ -2175,7 +2264,7 @@ public final class MainActivity extends Activity {
                 card.addView(durTv);
 
                 TextView statsTv = new TextView(this);
-                statsTv.setText(String.format(Locale.US, "%.1f kWh  •  %d km/s", trip.avgConsumption, trip.avgSpeed));
+                statsTv.setText(String.format(Locale.US, "%.1f kWh/100 km  •  %d km/s", trip.avgConsumption, trip.avgSpeed));
                 statsTv.setTextColor(getColor(R.color.text_secondary));
                 statsTv.setTextSize(13);
                 statsTv.setPadding(0, dpToPx(4), 0, 0);
@@ -2380,6 +2469,7 @@ public final class MainActivity extends Activity {
         addrTv.setPadding(0, dpToPx(6), 0, dpToPx(2));
         addrTv.setGravity(Gravity.CENTER);
         addrTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeLocationAddressTv = addrTv;
         card.addView(addrTv);
 
         TextView durTv = new TextView(this);
@@ -2614,7 +2704,7 @@ public final class MainActivity extends Activity {
         List<CardItem> items = new ArrayList<>();
         for (String k : orderKeys) {
             String key = k.trim();
-            if (CARD_CONTROLS.equals(key) || CARD_CLIMATE.equals(key)) continue;
+            if (CARD_CONTROLS.equals(key)) continue;
             String name = getCardDisplayName(key);
             if (name != null) {
                 items.add(new CardItem(key, name, visibleSet.contains(key)));
@@ -2745,6 +2835,7 @@ public final class MainActivity extends Activity {
             case CARD_TIRES: return " Lastik Basınçları (PSI)";
             case CARD_LOCATION: return " Son Park Yeri & Konum";
             case CARD_12V: return " 12V Alçak Gerilim Aküsü";
+            case CARD_CLIMATE: return " Kabin & İklimlendirme";
             default: return null;
         }
     }
@@ -2801,20 +2892,29 @@ public final class MainActivity extends Activity {
         layout.addView(etVinInput);
 
         builder.setView(layout);
-        builder.setPositiveButton("Kaydet ve Bağlan", (dialog, which) -> {
-            String newVin = etVinInput.getText().toString().trim().toUpperCase();
-            if (newVin.length() < 11) {
-                Toast.makeText(this, "Lütfen geçerli bir şasi numarası (17 hane) giriniz.", Toast.LENGTH_LONG).show();
+        builder.setPositiveButton("Kaydet ve Bağlan", null);
+        builder.setNegativeButton("Daha Sonra", null);
+        AlertDialog dialog = builder.create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String newVin = etVinInput.getText().toString().trim().toUpperCase(Locale.ROOT);
+            if (!newVin.matches("[A-HJ-NPR-Z0-9]{17}") || SecureTokenStorage.DEMO_VIN.equalsIgnoreCase(newVin)) {
+                etVinInput.setError("17 haneli geçerli bir şasi numarası (VIN) giriniz.");
+                Toast.makeText(this, "Lütfen geçerli bir 17 haneli şasi numarası (VIN) giriniz.", Toast.LENGTH_LONG).show();
                 return;
+            }
+            String oldVin = storage.getVin();
+            if (!newVin.equalsIgnoreCase(oldVin)) {
+                hasLiveClimateReadback = false;
+                lastClimateUpdateElapsedMs = 0L;
             }
             storage.setVin(newVin);
             storage.setDemoMode(false);
             ToggAppWidgetProvider.updateAllWidgets(this);
             Toast.makeText(this, "Şasi numarası kaydedildi: " + newVin, Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
             refreshTelemetry();
         });
-        builder.setNegativeButton("Daha Sonra", null);
-        builder.show();
     }
 
     private void showSettingsDialog() {
@@ -2833,6 +2933,7 @@ public final class MainActivity extends Activity {
         Button syncKey = dialogView.findViewById(R.id.btn_settings_sync_key);
         RadioGroup themeGroup = dialogView.findViewById(R.id.rg_app_theme);
         Button customizeCards = dialogView.findViewById(R.id.btn_settings_customize_cards);
+        Button customizeQuickActions = dialogView.findViewById(R.id.btn_settings_customize_quick_actions);
         Button abrpShortcut = dialogView.findViewById(R.id.btn_settings_abrp_shortcut);
         dialogView.findViewById(R.id.btn_settings_logs).setOnClickListener(v -> AppLog.share(this));
         dialogView.findViewById(R.id.btn_settings_odometer_export).setOnClickListener(v -> {
@@ -2846,6 +2947,7 @@ public final class MainActivity extends Activity {
         }
         if (abrpShortcut != null) abrpShortcut.setOnClickListener(v -> { dialogInstance.dismiss(); showAbrpSettingsDialog(); });
         if (customizeCards != null) customizeCards.setOnClickListener(v -> { dialogInstance.dismiss(); showCustomizeHomeDialog(); });
+        if (customizeQuickActions != null) customizeQuickActions.setOnClickListener(v -> { dialogInstance.dismiss(); showQuickActionsEditorDialog(); });
         DigitalKey savedKey = new DigitalKeyManager(this).getActiveKey();
         if (keyStatus != null) keyStatus.setText("Dijital anahtar: " + (bleManager.isCommandReady() ? "Hazır" : "Kurulum veya bağlantı bekleniyor")
                 + (savedKey != null ? "\nDavet kaydı: " + (savedKey.isValid() ? savedKey.getRemainingTimeDisplay() : "Aktivasyon bekliyor") : ""));
@@ -2891,6 +2993,8 @@ public final class MainActivity extends Activity {
                 AbrpSyncService.stop(this);
                 storage.clearTokens();
                 storage.setDemoMode(true);
+                hasLiveClimateReadback = false;
+                lastClimateUpdateElapsedMs = 0L;
                 Toast.makeText(this, "Togg ID oturumu kapatıldı.", Toast.LENGTH_SHORT).show();
                 dialogInstance.dismiss();
                 refreshTelemetry();
@@ -2900,17 +3004,34 @@ public final class MainActivity extends Activity {
         etPlate.setText(storage.getPlate());
         etVin.setText(storage.getVin());
         // Set action buttons on the dialog instance
-        dialogInstance.setButton(AlertDialog.BUTTON_POSITIVE, getString(R.string.btn_save), (dialog, which) -> {
-            storage.setPlate(etPlate.getText().toString().trim());
-            storage.setVin(etVin.getText().toString().trim());
+        dialogInstance.setButton(AlertDialog.BUTTON_POSITIVE, getString(R.string.btn_save), (dialog, which) -> {});
+        dialogInstance.setButton(AlertDialog.BUTTON_NEGATIVE, getString(R.string.btn_cancel), (dialog, which) -> dialog.dismiss());
+        dialogInstance.show();
+        dialogInstance.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String plateValue = etPlate.getText().toString().trim();
+            String vinValue = etVin.getText().toString().trim().toUpperCase(Locale.ROOT);
+            if (!vinValue.matches("[A-HJ-NPR-Z0-9]{17}")) {
+                etVin.setError("17 haneli geçerli bir VIN giriniz.");
+                Toast.makeText(this, "Lütfen 17 haneli geçerli bir şasi numarası (VIN) giriniz.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (storage.hasValidToken() && SecureTokenStorage.DEMO_VIN.equalsIgnoreCase(vinValue)) {
+                etVin.setError("Kendi aracınızın VIN numarasını giriniz.");
+                Toast.makeText(this, "Canlı oturumda demo VIN kaydedilemez.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (!vinValue.equalsIgnoreCase(storage.getVin())) {
+                hasLiveClimateReadback = false;
+                lastClimateUpdateElapsedMs = 0L;
+            }
+            storage.setPlate(plateValue);
+            storage.setVin(vinValue);
             storage.setDemoMode(!storage.hasValidToken());
             if (!storage.isDemoMode() && bleManager.isDemoConnected()) bleManager.disconnect();
             ToggAppWidgetProvider.updateAllWidgets(this);
+            dialogInstance.dismiss();
             refreshTelemetry();
         });
-
-        dialogInstance.setButton(AlertDialog.BUTTON_NEGATIVE, getString(R.string.btn_cancel), (dialog, which) -> dialog.dismiss());
-        dialogInstance.show();
     }
 
     private void showAbrpSettingsDialog() {

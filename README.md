@@ -2,10 +2,17 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 17 Aralık 2026 (v1.3)
+## Güncel durum — 20 Aralık 2026 (v1.3.1)
 
-Telefon sürümü **1.3** (`versionCode 4`). Güncel depo ve telefon paketi şunları içerir:
+Telefon sürümü **1.3.1** (`versionCode 5`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
 
+- **v1.3.1 Hata Düzeltmeleri ve Yeni Özellikler:**
+  - **Telemetri bütünlüğü & iklim durumu yarışı:** Eksik `lastChargeEnergyKwh`, `lowVoltage12vVolts`, `lastChargeTrip` ve `myTrip` değerleri için uydurma yedek sayılar kaldırıldı (`—` / `0`); `SecureTokenStorage` `Double.NaN` değerlerini güvenle saklar; REST `VehicleInfo` yanıtlarının canlı gRPC iklimlendirme durumunu sıfırlaması engellendi; tüketim birimleri `kWh/100 km` olarak düzeltildi; widget ve `WidgetRefreshJobService` taze koordinatları koruyup Wear OS senkronizasyonu yapar.
+  - **Akıllı Cihazıma Aktar otomatik çözümleme:** `VehicleRouteDialog` içindeki **Hedefi önizle** düğmesi kaldırıldı; yapıştırma anında veya yazma duraklamasında (bağlantı/koordinat için 150 ms, adres için 650 ms) hedef otomatik çözümlenir.
+  - **Ana sayfa, Hızlı Komutlar & Kısayollar:** **Kabin & İklimlendirme** kartı ana sayfa özelleştirmesine eklendi (`home_cards_catalog_v3` geçişiyle); **Rota Aktar** ve **Konum** hızlı komutları eklendi ve birleşik düzenleyici (uzun basma veya Ayarlar → **Hızlı Komut Butonlarını Düzenle**) bağlandı; uygulama kısayolları Kilit / Kilit Aç / Klima Başlat / Konum olarak güncellendi.
+  - **Yolculuk Geçmişi Web Paneli Eşitliği (`TripHistoryActivity`):** Salt okunur **Son Araç Durumu** kartı (`status.latestVehicle` + **Haritada Aç**), `hvacSegmentLabels` zaman çizelgesi ve canlı LOOCV kalibrasyon dağılımı (`GET /api/v1/trips/:id`).
+  - **Galaxy Watch (`:wear`) Güncellemesi:** **Uzaktan İklimlendirme** kartı (`climate_start` / `climate_stop`, telefon üzerinden bulut gRPC ile), onay iletişim kutulu **Bagaj** kontrolü (`trunk_open` / `trunk_close`), arka plan `Toast` ve kısmi JSON senkronizasyon düzeltmeleri, eksik koordinat koruması.
+  - **Diyalog, Güvenlik & CI:** `SmartAccessSetupDialog` görünür hata mesajları ve `startActivityForResult`, ana Togg ID girişinde OAuth `state` doğrulaması, doğrulama hatasında açık kalan VIN/Ayarlar/Sunucu diyalogları, `OdometerExportActivity` koyu tema/inset düzeltmesi, `BootCompletedReceiver`, `gradlew` çalıştırma izni (`+x`) ve `backend/package-lock.json`.
 - **Yolculuk Geçmişi ve Verimlilik (`backend/` + Android Salt Okunur İstemci):**
   - Bağımsız **Cloudflare Workers Free + D1 + Statik Türkçe Web Paneli** arka ucu (`* * * * *` tek Cron Trigger, parkta 5 dk / sürüşte 1 dk yoklama, D1 kira kilidi, son salt okunur araç durum şeridi [`0003_live_vehicle_snapshot.sql`], zaman ağırlıklı klima/sıcaklık entegrasyonu, eğitim/değerlendirme sızıntısı olmayan LOOCV Ridge tüketim modeli ve `0–100` Çan Eğrisi / Ampirik Yüzdelik puanlama).
   - **PC Olmadan Bulut Otomasyonu (`.github/workflows/`):** `backend-ci-deploy.yml` her güncellemede backend testlerini çalıştırıp `CLOUDFLARE_API_TOKEN` Secret tanımlıysa D1 geçişlerini ve Worker'ı otomatik dağıtır; `android-ci-release.yml` ise telefon/saat testlerini + lint denetimini koşturup telefon ve saat APK'larını GitHub Actions / GitHub Releases üzerinden doğrudan telefona indirilebilir hale getirir.
@@ -13,9 +20,8 @@ Telefon sürümü **1.3** (`versionCode 4`). Güncel depo ve telefon paketi şun
 - **Uzaktan İklimlendirme (TVA HTTP/2 gRPC):** `tva-api.togg.cloud:9443` üzerinde `GetClimateControlStatus` ve `SendClimateControlCommand` (`16.0°C–30.0°C`, `0.5°C` adım, başlat/durdur + geri okuma doğrulaması). Ayrıntılar: [Uzaktan İklimlendirme ve Telemetri Envanteri](_shared/features/remote-climate-and-telemetry.md).
 - **Smart Access BLE Düzeltmeleri & Telemetri Genişletmesi:** `f0002413` / `f0002415` çift kanal yazma ayrımı, ardışık `FIRST_PACK_WAITING` kurtarma, çevrimdışı paylaşılan misafir sertifika desteği, BLE kapı/cam açıklık detayları ve bulut uyarı bayrakları (`brakeWarning`, `engineWarning`, `cpdDetected`, batarya sıcaklığı/döngü sayısı).
 - **Önceki Temel Özellikler (v1.1–v1.2):** Doğrudan araca hedef/rota aktarımı (`navigation-api.togg.cloud`), ABRP 1 dakikalık canlı batarya/tüketim eşitlemesi, Ayarlar → Drive/SAF kilometre JSON aktarımı, şarj güç/durum ayrıştırması, düzeltilmiş yolculuk süresi (`hours*60 + minutes`), One UI widget harita anlık görüntüsü ve hassas verileri maskeleyen uygulama günlüğü.
-- **Doğrulama:** Son kaynak ağacı **182 Android JUnit testi (`0` hata)**, **Android Lint (`0` hata / `0` uyarı)**, **APK v2 imza doğrulaması** ve **12 backend birim/entegrasyon testi (`0` hata)** ile doğrulanmıştır. Gerçek araç üzerinde TVA gRPC iklimlendirme, imzalı BLE komutları ve telefon kapalı canlı yolculuk kabul testi fiziksel doğrulama gerektirir.
 
-> Tarihsel sürüm notları: [1.1 sürüm özeti](_shared/releases/release-1.1-2026-11-18.md) · [1.1 GitHub Release](https://github.com/boanx/ToggCompanion/releases/tag/v1.1-20261118). Kurulum ve doğrulama: [Kurulum ve doğrulama rehberi](_shared/setup-and-verification.md). Sistem haritası: [map/AGENTS.md](map/AGENTS.md).
+> Tarihsel sürüm notları: [1.1 sürüm özeti](_shared/releases/release-1.1-2026-11-18.md) · [1.1 GitHub Release](https://github.com/boanx/ToggCompanion/releases/tag/v1.1-20261118) · [1.3 GitHub Release](https://github.com/boanx/ToggCompanion/releases/tag/v1.3-20261217). Kurulum ve doğrulama: [Kurulum ve doğrulama rehberi](_shared/setup-and-verification.md). Sistem haritası: [map/AGENTS.md](map/AGENTS.md).
 
 ---
 

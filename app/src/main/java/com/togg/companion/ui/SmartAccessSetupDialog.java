@@ -143,28 +143,33 @@ final class SmartAccessSetupDialog {
                 guestCertificate.performClick();
                 return;
             }
-            if (!saveInputs(storage, manager, vinInput, identityInput)) return;
+            syncIdentityInput(manager, identityInput);
+            if (!saveInputs(activity, storage, manager, vinInput, identityInput, status)) return;
             markPending.run();
             manager.prepareSmartAccess(identityInput.getText().toString().trim(), owner.isChecked(), callback);
         });
         authenticate.setOnClickListener(view -> {
+            syncIdentityInput(manager, identityInput);
             String configuredIdentity = manager.getConfiguredTruId();
             if (configuredIdentity == null || !identityInput.getText().toString().trim().equals(configuredIdentity)) {
-                identityInput.setError("Önce dijital anahtarı etkinleştirin.");
+                String msg = "Önce dijital anahtarı etkinleştirin.";
+                status.setText(msg);
+                android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_LONG).show();
                 return;
             }
-            if (!saveInputs(storage, manager, vinInput, identityInput)) return;
+            if (!saveInputs(activity, storage, manager, vinInput, identityInput, status)) return;
             markPending.run();
             manager.authenticateSmartAccess(callback);
         });
         create.setOnClickListener(view -> {
-            if (!saveInputs(storage, manager, vinInput, identityInput)) return;
+            syncIdentityInput(manager, identityInput);
+            if (!saveInputs(activity, storage, manager, vinInput, identityInput, status)) return;
             markPending.run();
             manager.createSmartAccessCertificate(identityInput.getText().toString().trim(), callback);
         });
         login.setOnClickListener(view -> {
             dialog.dismiss();
-            activity.startActivity(new Intent(activity, ToggLoginActivity.class));
+            activity.startActivityForResult(new Intent(activity, ToggLoginActivity.class), 101);
         });
         guestLogin.setOnClickListener(view -> {
             dialog.dismiss();
@@ -253,15 +258,27 @@ final class SmartAccessSetupDialog {
         return dialog;
     }
 
-    private static boolean saveInputs(SecureTokenStorage storage, VehicleBleManager manager,
-                                      EditText vinInput, EditText identityInput) {
+    private static void syncIdentityInput(VehicleBleManager manager, EditText identityInput) {
+        if (!identityInput.getText().toString().trim().isEmpty()) return;
+        String configured = manager.getConfiguredTruId();
+        String candidate = (configured == null || configured.trim().isEmpty())
+                ? manager.getSuggestedTruId() : configured;
+        if (candidate != null && !candidate.trim().isEmpty()) {
+            identityInput.setText(candidate.trim());
+        }
+    }
+
+    private static boolean saveInputs(Activity activity, SecureTokenStorage storage, VehicleBleManager manager,
+                                      EditText vinInput, EditText identityInput, TextView status) {
         String vin = vinInput.getText().toString().trim().toUpperCase(Locale.ROOT);
         if (!vin.matches("[A-HJ-NPR-Z0-9]{17}")) {
             vinInput.setError("17 haneli gerçek VIN girin.");
             return false;
         }
         if (identityInput.getText().toString().trim().isEmpty()) {
-            identityInput.setError("Hesap bilgileri eksik. Togg ID ile yeniden giriş yapın.");
+            String msg = "Hesap bilgileri eksik. Togg ID ile yeniden giriş yapın.";
+            status.setText(msg);
+            android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_LONG).show();
             return false;
         }
         if (!vin.equals(storage.getVin()) || manager.isDemoConnected()) manager.disconnect();

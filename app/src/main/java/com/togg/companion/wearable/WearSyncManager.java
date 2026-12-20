@@ -42,6 +42,9 @@ public final class WearSyncManager {
     public static final String KEY_PARK_ADDRESS = "park_address";
     public static final String KEY_TIMESTAMP = "timestamp";
     public static final String KEY_SYNC_ID = "sync_id";
+    public static final String KEY_CLIMATE_ACTIVE = "climate_active";
+    public static final String KEY_CABIN_TEMP = "cabin_temp";
+    public static final String KEY_TARGET_TEMP = "target_temp";
 
     // Digital Key fields
     public static final String KEY_DK_ID = "dk_id";
@@ -131,6 +134,9 @@ public final class WearSyncManager {
                     tiresSummary = String.format(Locale.getDefault(), "Düşük (%.0f PSI)", minPsi);
                 }
 
+                double cabinTemp = Double.isFinite(telemetry.cabinTempCelsius) ? telemetry.cabinTempCelsius : Double.NaN;
+                double targetTemp = Double.isFinite(telemetry.targetHvacCelsius) ? telemetry.targetHvacCelsius : 22.0;
+
                 // 1. Put into Wearable DataClient (persistent synced state)
                 PutDataMapRequest putDataMapReq = PutDataMapRequest.create(PATH_TELEMETRY);
                 putDataMapReq.getDataMap().putInt(KEY_SOC, telemetry.batterySocPercent);
@@ -145,6 +151,9 @@ public final class WearSyncManager {
                 putDataMapReq.getDataMap().putDouble(KEY_LATITUDE, telemetry.latitude);
                 putDataMapReq.getDataMap().putDouble(KEY_LONGITUDE, telemetry.longitude);
                 putDataMapReq.getDataMap().putString(KEY_PARK_ADDRESS, telemetry.parkAddress);
+                putDataMapReq.getDataMap().putBoolean(KEY_CLIMATE_ACTIVE, telemetry.isClimateActive);
+                putDataMapReq.getDataMap().putDouble(KEY_CABIN_TEMP, cabinTemp);
+                putDataMapReq.getDataMap().putDouble(KEY_TARGET_TEMP, targetTemp);
                 putDataMapReq.getDataMap().putLong(KEY_TIMESTAMP, telemetry.timestampMillis);
                 putDataMapReq.getDataMap().putLong(KEY_SYNC_ID, System.currentTimeMillis());
 
@@ -157,14 +166,26 @@ public final class WearSyncManager {
                         .addOnFailureListener(e -> Log.w(TAG, "Failed to send DataMap to watch: " + e.getMessage()));
 
                 // 2. Also broadcast directly via MessageClient to connected nodes
+                org.json.JSONObject msg = new org.json.JSONObject();
+                msg.put("soc", telemetry.batterySocPercent);
+                msg.put("range", telemetry.estimatedRangeKm);
+                msg.put("chg", telemetry.isCharging);
+                if (Double.isFinite(telemetry.chargePowerKw)) msg.put("chgKw", telemetry.chargePowerKw);
+                msg.put("ready", telemetry.isReadyToDrive);
+                msg.put("b12", telemetry.lowVoltage12vPercent);
+                msg.put("tire", !isAnyLow);
+                msg.put("tiresSummary", tiresSummary);
+                if (Double.isFinite(telemetry.latitude)) msg.put("lat", telemetry.latitude);
+                if (Double.isFinite(telemetry.longitude)) msg.put("lon", telemetry.longitude);
+                if (telemetry.parkAddress != null) msg.put("addr", telemetry.parkAddress);
+                msg.put("clim", telemetry.isClimateActive);
+                if (Double.isFinite(cabinTemp)) msg.put("cabin", cabinTemp);
+                if (Double.isFinite(targetTemp)) msg.put("target", targetTemp);
+                msg.put("ts", telemetry.timestampMillis);
+                final byte[] bytes = msg.toString().getBytes(StandardCharsets.UTF_8);
+
                 Wearable.getNodeClient(context).getConnectedNodes().addOnSuccessListener(nodes -> {
                     if (nodes != null) {
-                        String payload = String.format(Locale.US,
-                                "{\"soc\":%d,\"range\":%d,\"chg\":%b,\"ready\":%b,\"b12\":%d,\"tire\":%b,\"lat\":%f,\"lon\":%f,\"ts\":%d}",
-                                telemetry.batterySocPercent, telemetry.estimatedRangeKm, telemetry.isCharging, telemetry.isReadyToDrive,
-                                telemetry.lowVoltage12vPercent, !isAnyLow, telemetry.latitude, telemetry.longitude,
-                                telemetry.timestampMillis);
-                        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
                         for (Node node : nodes) {
                             Wearable.getMessageClient(context).sendMessage(node.getId(), PATH_TELEMETRY, bytes);
                         }

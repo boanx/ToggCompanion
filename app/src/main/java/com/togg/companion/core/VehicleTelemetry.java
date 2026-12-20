@@ -302,11 +302,13 @@ public final class VehicleTelemetry implements Serializable {
         this.chargeRemainingMinutes = Math.max(0, chargeRemainingMinutes);
         this.targetChargeLimitPercent = Math.max(50, Math.min(100, targetChargeLimitPercent > 0 ? targetChargeLimitPercent : 80));
         this.batteryTotalCapacityKwh = batteryTotalCapacityKwh > 0 ? batteryTotalCapacityKwh : 88.5;
-        this.lastChargeEnergyKwh = Math.max(0.0, lastChargeEnergyKwh);
+        this.lastChargeEnergyKwh = Double.isFinite(lastChargeEnergyKwh) && lastChargeEnergyKwh >= 0.0
+                ? lastChargeEnergyKwh : Double.NaN;
         this.batteryTempCelsius = ext.batteryTempCelsius;
         this.batteryCycleCount = ext.batteryCycleCount;
         this.lowVoltage12vPercent = Math.max(0, Math.min(100, lowVoltage12vPercent));
-        this.lowVoltage12vVolts = lowVoltage12vVolts > 0 ? lowVoltage12vVolts : 13.2;
+        this.lowVoltage12vVolts = Double.isFinite(lowVoltage12vVolts) && lowVoltage12vVolts > 0.0
+                ? lowVoltage12vVolts : Double.NaN;
         this.tirePressureFL = tirePressureFL;
         this.tireTempFL = tireTempFL;
         this.tirePressureFR = tirePressureFR;
@@ -370,9 +372,9 @@ public final class VehicleTelemetry implements Serializable {
         this.currentTrip = currentTrip != null ? currentTrip :
                 new TripData(this.lastTripDistanceKm, this.lastTripDurationMin, this.lastTripAvgConsumption, this.lastTripAvgSpeed);
         this.lastChargeTrip = lastChargeTrip != null ? lastChargeTrip :
-                new TripData(85.0, 110, 17.2, 54);
+                new TripData(0.0, 0, 0.0, 0);
         this.myTrip = myTrip != null ? myTrip :
-                new TripData(this.odometerKm, 14500, 17.8, 56);
+                new TripData(0.0, 0, 0.0, 0);
     }
 
     public VehicleTelemetry(
@@ -563,8 +565,8 @@ public final class VehicleTelemetry implements Serializable {
             boolean isReadyToDrive, long timestampMillis) {
         this(
                 vin, plate, batterySocPercent, estimatedRangeKm, isCharging, chargePowerKw,
-                isCharging ? "Şarj Oluyor" : "Bağlı Değil", 0, 80, 88.5, 0.0,
-                lowVoltage12vPercent, 13.2,
+                isCharging ? "Şarj Oluyor" : "Bağlı Değil", 0, 80, 88.5, Double.NaN,
+                lowVoltage12vPercent, Double.NaN,
                 tirePressureFL, tireTempFL, tirePressureFR, tireTempFR,
                 tirePressureRL, tireTempRL, tirePressureRR, tireTempRR, true,
                 cabinTempCelsius, targetHvacCelsius, outdoorTempCelsius, false, false,

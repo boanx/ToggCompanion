@@ -65,12 +65,46 @@ public final class WidgetRefreshJobService extends JobService {
                                     || !vin.equalsIgnoreCase(storage.getVin()) || !storage.hasValidToken() || storage.isDemoMode()) {
                                 finish(params, session, "IGNORED_NONLIVE_OR_CHANGED_CONTEXT", false); return;
                             }
-                            storage.saveActiveTelemetry(telemetry);
-                            try (TelemetryDatabaseHelper db = new TelemetryDatabaseHelper(WidgetRefreshJobService.this)) { db.insert(telemetry); }
-                            if (telemetry.timestampMillis > 0) storage.setLastSync(telemetry.timestampMillis);
+                            VehicleTelemetry merged = telemetry;
+                            VehicleTelemetry previous = storage.getActiveTelemetry();
+                            if (previous != null && vin.equalsIgnoreCase(previous.vin)
+                                    && !Double.isFinite(merged.targetHvacCelsius)) {
+                                double target = Double.isFinite(previous.targetHvacCelsius)
+                                        ? previous.targetHvacCelsius : storage.getClimateTargetTemp();
+                                merged = merged.withClimate(target, previous.isClimateActive, previous.isDefrostActive);
+                            }
+                            boolean validCoords = Double.isFinite(merged.latitude) && Double.isFinite(merged.longitude)
+                                    && merged.latitude >= -90.0 && merged.latitude <= 90.0
+                                    && merged.longitude >= -180.0 && merged.longitude <= 180.0
+                                    && !(merged.latitude == 0.0 && merged.longitude == 0.0);
+                            if (validCoords) {
+                                double savedLat = storage.getLastLat();
+                                double savedLon = storage.getLastLon();
+                                String savedAddr = storage.getLastAddress();
+                                boolean nearSaved = storage.hasSavedLocation()
+                                        && Math.abs(merged.latitude - savedLat) < 0.0002
+                                        && Math.abs(merged.longitude - savedLon) < 0.0002;
+                                boolean addrMissing = merged.parkAddress == null || merged.parkAddress.trim().isEmpty()
+                                        || merged.parkAddress.toLowerCase(java.util.Locale.ROOT).contains("belirleniyor");
+                                boolean savedMissing = savedAddr == null || savedAddr.trim().isEmpty()
+                                        || savedAddr.toLowerCase(java.util.Locale.ROOT).contains("belirleniyor");
+                                if (nearSaved && addrMissing && !savedMissing) {
+                                    merged = merged.withLocation(merged.latitude, merged.longitude, savedAddr);
+                                } else if (!nearSaved || (addrMissing && savedMissing)) {
+                                    String geocoded = reverseGeocode(merged.latitude, merged.longitude);
+                                    if (geocoded != null && !geocoded.isEmpty()) {
+                                        merged = merged.withLocation(merged.latitude, merged.longitude, geocoded);
+                                    }
+                                    storage.saveLastLocation(merged.latitude, merged.longitude, merged.parkAddress);
+                                }
+                            }
+                            storage.saveActiveTelemetry(merged);
+                            try (TelemetryDatabaseHelper db = new TelemetryDatabaseHelper(WidgetRefreshJobService.this)) { db.insert(merged); }
+                            if (merged.timestampMillis > 0) storage.setLastSync(merged.timestampMillis);
                             storage.setLastRefresh(System.currentTimeMillis());
-                            finish(params, session, "FRESH_FETCH_OK ageMs=" + (telemetry.timestampMillis > 0
-                                    ? Math.max(0, System.currentTimeMillis() - telemetry.timestampMillis) : -1), true);
+                            com.togg.companion.wearable.WearSyncManager.syncTelemetry(WidgetRefreshJobService.this, merged);
+                            finish(params, session, "FRESH_FETCH_OK ageMs=" + (merged.timestampMillis > 0
+                                    ? Math.max(0, System.currentTimeMillis() - merged.timestampMillis) : -1), true);
                         } catch (Exception error) { finish(params, session, "SAVE_FAILED " + error.getClass().getSimpleName(), false); }
                     }
                     @Override public void onError(String message, VehicleTelemetry fallback) {
@@ -91,6 +125,25 @@ public final class WidgetRefreshJobService extends JobService {
             ToggAppWidgetProvider.updateAllWidgets(this);
             if (!success) android.widget.Toast.makeText(this, "Araç verisi alınamadı. Önceki veri korunuyor.", android.widget.Toast.LENGTH_SHORT).show();
         });
+    }
+    private String reverseGeocode(double lat, double lon) {
+        try {
+            android.location.Geocoder geocoder = new android.location.Geocoder(this, new java.util.Locale("tr", "TR"));
+            java.util.List<android.location.Address> addresses = geocoder.getFromLocation(lat, lon, 1);
+            if (addresses != null && !addresses.isEmpty()) {
+                android.location.Address a = addresses.get(0);
+                StringBuilder sb = new StringBuilder();
+                if (a.getSubLocality() != null) sb.append(a.getSubLocality()).append(", ");
+                else if (a.getThoroughfare() != null) sb.append(a.getThoroughfare()).append(", ");
+                if (a.getSubAdminArea() != null) sb.append(a.getSubAdminArea()).append(" / ");
+                else if (a.getLocality() != null) sb.append(a.getLocality()).append(" / ");
+                if (a.getAdminArea() != null) sb.append(a.getAdminArea());
+                String res = sb.toString().trim();
+                if (res.endsWith(",") || res.endsWith("/")) res = res.substring(0, res.length() - 1).trim();
+                if (!res.isEmpty()) return res;
+            }
+        } catch (Exception ignored) { }
+        return null;
     }
     @Override public boolean onStopJob(JobParameters params) {
         if (active != null) active.set(false);

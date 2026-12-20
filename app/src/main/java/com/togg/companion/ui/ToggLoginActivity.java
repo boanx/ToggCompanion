@@ -132,10 +132,11 @@ public final class ToggLoginActivity extends Activity {
         isHandled = false;
         codeVerifier = ToggAuthManager.generateCodeVerifier();
         String codeChallenge = ToggAuthManager.generateCodeChallenge(codeVerifier);
-        String authUrl = ToggAuthManager.buildAuthorizationUrl(codeChallenge);
+        oauthState = ToggAuthManager.generateCodeVerifier();
+        String authUrl = ToggAuthManager.buildAuthorizationUrl(codeChallenge)
+                + "&state=" + Uri.encode(oauthState);
         if (smartAccessAccount) {
-            oauthState = ToggAuthManager.generateCodeVerifier();
-            authUrl += "&prompt=login&state=" + Uri.encode(oauthState);
+            authUrl += "&prompt=login";
         }
         webView.loadUrl(authUrl);
     }
@@ -143,10 +144,14 @@ public final class ToggLoginActivity extends Activity {
     private synchronized void handleCallbackUrl(String url) {
         if (isHandled) return;
         Uri uri = Uri.parse(url);
-        if (smartAccessAccount && (!"superapp".equals(uri.getScheme())
+        if (!"superapp".equals(uri.getScheme())
                 || !"prod".equals(uri.getHost()) || !"/callback".equals(uri.getPath())
-                || oauthState == null || !oauthState.equals(uri.getQueryParameter("state")))) {
-            Toast.makeText(this, "Paylaşılan hesap giriş yanıtı doğrulanamadı; yeniden giriş yapın.", Toast.LENGTH_LONG).show();
+                || oauthState == null || !oauthState.equals(uri.getQueryParameter("state"))) {
+            Toast.makeText(this,
+                    smartAccessAccount
+                            ? "Paylaşılan hesap giriş yanıtı doğrulanamadı; yeniden giriş yapın."
+                            : "Giriş yanıtı doğrulanamadı; yeniden giriş yapın.",
+                    Toast.LENGTH_LONG).show();
             finish();
             return;
         }

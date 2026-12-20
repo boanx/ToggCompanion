@@ -2,7 +2,7 @@ package com.togg.companion.core;
 import java.util.*;
 /** Shared card catalog/order and row packing; wide cards retain their saved position. */
 public final class HomeCardLayout {
-    public static final String DEFAULT_ORDER = "odometer,battery,drive,tires,location,12v,abrp";
+    public static final String DEFAULT_ORDER = "odometer,battery,drive,tires,climate,location,12v,abrp";
     private static final List<String> KEYS = Collections.unmodifiableList(Arrays.asList(DEFAULT_ORDER.split(",")));
     private HomeCardLayout() { }
     private static LinkedHashSet<String> known(String value) {

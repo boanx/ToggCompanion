@@ -22,10 +22,10 @@ Following old host redirects (`HTTP 301`) silently dropped POST bodies; geocodin
 
 ## Steps
 
-1. Capture shared route text in `MainActivity` or `DirectionsPage` (`app/src/main/java/com/togg/companion/ui/DirectionsPage.java:20`) and open `VehicleRouteDialog.show` (`app/src/main/java/com/togg/companion/ui/VehicleRouteDialog.java:49`).
+1. Capture shared route text in `MainActivity` or `DirectionsPage` (`app/src/main/java/com/togg/companion/ui/DirectionsPage.java:20`) and open `VehicleRouteDialog.show` (`app/src/main/java/com/togg/companion/ui/VehicleRouteDialog.java`). The **Hedefi önizle** button was removed in v1.3.1: pasting (`Panodan yapıştır` or prefill) resolves immediately, URL/coordinate input auto-resolves after a 150 ms debounce, and free-text address typing auto-resolves after 650 ms (superseding any in-flight request via generation token).
 2. Resolve coordinates asynchronously via `GezRouteBridge.resolveAsync` (`app/src/main/java/com/togg/companion/core/GezRouteBridge.java:225`) -> `resolve` (`:153`), unwrapping Google redirects (`:264`), pairing `!1m` protobuf block coordinates to named stops in order, and falling back to `Geocoder` only when exact coordinates are absent.
 3. Dispatch via `GezRouteBridge.dispatchToVehicleCloud` (`GezRouteBridge.java:533`) -> `TvaApiClient.sendRouteToVehicle` (`app/src/main/java/com/togg/companion/data/remote/TvaApiClient.java:60`) against `https://navigation-api.togg.cloud/c/api/Companions` (`:36`), clearing prior state via `DELETE` (continuing past literal `false`), sending `POST` with explicit `waypoints` array (`[]` when empty) and `SecureTokenStorage.getRouteClientId` (`SecureTokenStorage.java:85`), and reading back via `GET`.
-4. Render exact user status in `VehicleRouteDialog` (`VehicleRouteDialog.java:47`): `VERIFIED` (GET matched client, labels, and coordinates within ~1 m), `ACCEPTED` (POST 2xx succeeded, GET unconfirmed), `UNCERTAIN` (scalar `false` without matching GET — never auto-retried), or `FAILED` (without auto-launching Trumore).
+4. Render exact user status in `VehicleRouteDialog`: `VERIFIED` (GET matched client, labels, and coordinates within ~1 m), `ACCEPTED` (POST 2xx succeeded, GET unconfirmed), `UNCERTAIN` (scalar `false` without matching GET — never auto-retried), or `FAILED` (without auto-launching Trumore).
 
 ## If you change this
 

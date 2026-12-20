@@ -97,7 +97,7 @@ public final class TelemetryParser {
             int chargeRemainingMin = (int) Math.round(findDouble(telem, isCharging ? 45.0 : 0.0, "chargeRemainingMinutes", "remainingChargingTime"));
             int targetChargeLimit = (int) Math.round(findDouble(telem, 80.0, "targetChargeLimitPercent", "targetSoc"));
             double batteryCapacity = findDouble(batteryObj, 88.5, "batteryTotalEnergyValue", "batteryTotalEnergy", "totalCapacity", "capacity");
-            double lastChargeKwh = findDouble(data, 34.2, "lastChargeEnergyKwh", "lastChargeKwh", "energyConsumed");
+            double lastChargeKwh = findDouble(data, Double.NaN, "lastChargeEnergyKwh", "lastChargeKwh", "energyConsumed");
             double rawBattTemp = findDouble(batteryObj, Double.NaN,
                     "batteryTemperatureValue", "batteryTemperature", "packTemperature", "temperature");
             if (!Double.isFinite(rawBattTemp)) {
@@ -124,7 +124,7 @@ public final class TelemetryParser {
                 lowVoltageVolts = findDouble(vehStatusObj, -1.0, "lowVoltageVolts", "lowVoltageVoltage");
             }
             if (lowVoltageVolts < 0) {
-                lowVoltageVolts = findDouble(telem, 13.4, "lowVoltageVolts", "lowVoltageVoltage");
+                lowVoltageVolts = findDouble(telem, Double.NaN, "lowVoltageVolts", "lowVoltageVoltage");
             }
 
             // 3. Lastikler ve TPMS
@@ -249,7 +249,7 @@ public final class TelemetryParser {
             JSONObject myTripObj = tripObj != null ? tripObj.optJSONObject("myTrip") : null;
 
             VehicleTelemetry.TripData currentTrip = parseTripData(curTripObj, 0.0, 0, 0.0, 0);
-            VehicleTelemetry.TripData lastChargeTrip = parseTripData(chargeTripObj, 85.0, 0, 17.2, 54);
+            VehicleTelemetry.TripData lastChargeTrip = parseTripData(chargeTripObj, 0.0, 0, 0.0, 0);
             VehicleTelemetry.TripData myTrip = parseTripData(myTripObj, 0.0, 0, 0.0, 0);
 
             double lastTripDist = currentTrip.distanceKm;

@@ -81,8 +81,28 @@ public final class ToggAppWidgetProvider extends AppWidgetProvider {
         if (t != null && !storage.getVin().equalsIgnoreCase(t.vin)) t = null;
         boolean vehicleData = t != null && !storage.isDemoMode() && !storage.isDemoVin();
         if (t == null) t = TelemetryParser.createDemoSnapshot(storage.getVin(), storage.getPlate());
-        if (storage.hasSavedLocation()) {
-            t = t.withLocation(storage.getLastLat(), storage.getLastLon(), storage.getLastAddress());
+        boolean telemetryHasLocation = Double.isFinite(t.latitude) && Double.isFinite(t.longitude)
+                && t.latitude >= -90.0 && t.latitude <= 90.0
+                && t.longitude >= -180.0 && t.longitude <= 180.0
+                && !(t.latitude == 0.0 && t.longitude == 0.0);
+        double savedLat = storage.getLastLat();
+        double savedLon = storage.getLastLon();
+        boolean savedHasLocation = storage.hasSavedLocation()
+                && Double.isFinite(savedLat) && Double.isFinite(savedLon)
+                && savedLat >= -90.0 && savedLat <= 90.0 && savedLon >= -180.0 && savedLon <= 180.0
+                && !(savedLat == 0.0 && savedLon == 0.0);
+        String savedAddress = storage.getLastAddress();
+        if (!telemetryHasLocation && savedHasLocation) {
+            t = t.withLocation(savedLat, savedLon, savedAddress);
+            telemetryHasLocation = true;
+        } else if (telemetryHasLocation && savedHasLocation) {
+            boolean nearSaved = Math.abs(t.latitude - savedLat) < 0.0002 && Math.abs(t.longitude - savedLon) < 0.0002;
+            boolean missingAddr = t.parkAddress == null || t.parkAddress.trim().isEmpty()
+                    || t.parkAddress.toLowerCase(Locale.ROOT).contains("belirleniyor");
+            if (nearSaved && missingAddr && savedAddress != null && !savedAddress.trim().isEmpty()
+                    && !savedAddress.toLowerCase(Locale.ROOT).contains("belirleniyor")) {
+                t = t.withLocation(t.latitude, t.longitude, savedAddress);
+            }
         }
 
         views.setTextViewText(R.id.widget_title, storage.getVehicleName());
@@ -97,24 +117,23 @@ public final class ToggAppWidgetProvider extends AppWidgetProvider {
         setTirePressure(views, R.id.widget_tire_rl, t.getTirePressurePsiRL());
         setTirePressure(views, R.id.widget_tire_rr, t.getTirePressurePsiRR());
 
-        boolean telemetryHasLocation = Double.isFinite(t.latitude) && Double.isFinite(t.longitude)
-                && t.latitude >= -90.0 && t.latitude <= 90.0
-                && t.longitude >= -180.0 && t.longitude <= 180.0
-                && !(t.latitude == 0.0 && t.longitude == 0.0);
-        double lat = telemetryHasLocation ? t.latitude : storage.getLastLat();
-        double lon = telemetryHasLocation ? t.longitude : storage.getLastLon();
-        boolean hasLocation = Double.isFinite(lat) && Double.isFinite(lon)
-                && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0
-                && !(lat == 0.0 && lon == 0.0);
-        String savedAddress = storage.getLastAddress();
+        double lat = telemetryHasLocation ? t.latitude : 0.0;
+        double lon = telemetryHasLocation ? t.longitude : 0.0;
+        boolean hasLocation = telemetryHasLocation;
         boolean oldDemoLocation = lat == 39.925054 && lon == 32.834755
-                && (savedAddress == null || savedAddress.toLowerCase(Locale.ROOT).contains("belirleniyor"));
+                && (t.parkAddress == null || t.parkAddress.toLowerCase(Locale.ROOT).contains("belirleniyor"));
         if (oldDemoLocation) { lat = 0.0; lon = 0.0; hasLocation = false; }
-        String addr = t.parkAddress != null && !t.parkAddress.isEmpty() && !t.parkAddress.contains("belirleniyor")
-                ? t.parkAddress : storage.getLastAddress();
-        if (addr == null || addr.trim().isEmpty() || addr.toLowerCase(Locale.ROOT).contains("belirleniyor")) {
-            addr = savedAddress != null && !savedAddress.trim().isEmpty() && !savedAddress.toLowerCase(Locale.ROOT).contains("belirleniyor")
-                    ? savedAddress : lat != 0.0 && lon != 0.0 ? String.format(Locale.US, "GPS: %.4f, %.4f", lat, lon) : "Konum bulunamadı";
+        String addr = t.parkAddress != null && !t.parkAddress.trim().isEmpty()
+                && !t.parkAddress.toLowerCase(Locale.ROOT).contains("belirleniyor")
+                ? t.parkAddress : "";
+        if (addr.isEmpty() && hasLocation && savedHasLocation
+                && Math.abs(lat - savedLat) < 0.0002 && Math.abs(lon - savedLon) < 0.0002
+                && savedAddress != null && !savedAddress.trim().isEmpty()
+                && !savedAddress.toLowerCase(Locale.ROOT).contains("belirleniyor")) {
+            addr = savedAddress;
+        }
+        if (addr.isEmpty()) {
+            addr = hasLocation ? String.format(Locale.US, "GPS: %.4f, %.4f", lat, lon) : "Konum bulunamadı";
         }
         views.setTextViewText(R.id.widget_address, addr);
         views.setTextViewText(R.id.widget_coords, hasLocation

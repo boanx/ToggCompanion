@@ -26,7 +26,7 @@ Independent Cloudflare Workers Free + D1 polling/scoring backend (`backend/src/i
 - `backend/src/polling/polling-engine.ts`: `runScheduledPollTick` managing `poller_state` (`next_poll_at_ms`, `lease_expires_at_ms`, `consecutive_failures`, `latest_snapshot_json` via `0003_live_vehicle_snapshot.sql`), separate `vehicle_measured_at_ms` vs `received_at_ms`, traffic-light `0 km/h` preservation, 1-minute ready recheck for `LIVE_SECRETS_MISSING`, and idempotent trip deduplication (`trip_dedup_key`).
 - `.github/workflows/{backend-ci-deploy,android-ci-release}.yml`: Cloud CI/CD pipelines for automated Node 24 testing + optional secret-gated Cloudflare Worker/D1 deployment and automated Android/Wear debug APK artifacts & GitHub Releases for PC-less installation.
 - `backend/src/model/{hvac-aggregator,consumption-model,efficiency-scorer}.ts`: bounded-span time-weighted HVAC integration (`MIN_HVAC_COVERAGE_RATIO = 0.60`), out-of-sample Ridge expected consumption model (`ridge-hvac-v1.0` with hard train/eval leakage check), and decoupled `0–100` (`50` = expected) efficiency scorer choosing `NORMAL_CDF` vs `EMPIRICAL_PERCENTILE` from Jarque–Bera/skew/kurtosis residual diagnostics (or withholding as `"Klima verisi yetersiz"` / `"Kalibrasyon sürüyor"`).
-- `TripBackendApiClient` (`app/src/main/java/com/togg/companion/data/remote/TripBackendApiClient.java:18`), `TripEfficiencyRecord` (`.../core/TripEfficiencyRecord.java:14`), and `TripHistoryActivity` (`.../ui/TripHistoryActivity.java:32`): read-only HTTPS/loopback Android client and Turkish AMOLED list/detail UI launched from `MainActivity` (`page_drive` and `dialog_settings.xml`).
+- `TripBackendApiClient` (`app/src/main/java/com/togg/companion/data/remote/TripBackendApiClient.java`), `TripEfficiencyRecord` (`.../core/TripEfficiencyRecord.java`), and `TripHistoryActivity` (`.../ui/TripHistoryActivity.java`): read-only HTTPS/loopback Android client (`fetchTrips`, `fetchTripDetailFull`) and Turkish AMOLED list/detail UI rendering the **Son Araç Durumu** snapshot card (`status.latestVehicle` with `"Haritada Aç"`), `hvacSegmentLabels` timeline, and live-fetched LOOCV calibration `distribution` summary, launched from `MainActivity` (`page_drive` and `dialog_settings.xml`).
 
 ## Connected to
 
@@ -45,7 +45,7 @@ Independent Cloudflare Workers Free + D1 polling/scoring backend (`backend/src/i
 | Surface | Role |
 |---|---|
 | Web Dashboard (`backend/public/index.html`) | Read-only live vehicle snapshot bar (`status.latestVehicle`), Turkish trip list, trip detail metrics, SVG Bell Curve (`NORMAL_CDF`) or Empirical Histogram (`EMPIRICAL_PERCENTILE`) |
-| Phone Activity (`TripHistoryActivity`) | Turkish AMOLED read-only trip list, detail dialog, and backend URL/Bearer token settings |
+| Phone Activity (`TripHistoryActivity`) | Turkish AMOLED read-only **Son Araç Durumu** card, trip list, detail dialog (`hvacSegmentLabels` + LOOCV distribution), and backend URL/Bearer token settings |
 | Worker Read-Only API (`/api/v1/trips*`) | Authenticated JSON endpoints consumed identically by Web and Android clients |
 
 ## See

@@ -44,8 +44,10 @@ public class ToggActionReceiver extends BroadcastReceiver {
         if (command != null) action = command.toLowerCase(java.util.Locale.ROOT);
         if (action == null) return;
 
+        SecureTokenStorage storageForBle = new SecureTokenStorage(context.getApplicationContext());
         TelemetryDatabaseHelper dbHelper = new TelemetryDatabaseHelper(context);
-        VehicleTelemetry latest = dbHelper.getLatest();
+        VehicleTelemetry activeTelemetry = storageForBle.getActiveTelemetry();
+        VehicleTelemetry latest = activeTelemetry != null ? activeTelemetry : dbHelper.getLatest();
 
         VehicleBleManager.VehicleCommand bleCommand = null;
         if (ACTION_LOCK.equals(action) || "lock".equals(action)) {
@@ -66,15 +68,20 @@ public class ToggActionReceiver extends BroadcastReceiver {
             bleCommand = ready ? VehicleBleManager.VehicleCommand.EMOTOR_START : VehicleBleManager.VehicleCommand.EMOTOR_STOP;
         }
         if (bleCommand != null) {
+            Context appCtx = context.getApplicationContext();
             VehicleBleManager manager = VehicleBleManager.getInstance(context);
             manager.setTelemetry(latest);
             PendingResult pending = goAsync();
             manager.sendCommand(bleCommand, (success, message, updated) -> {
                 try {
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show();
+                    Toast.makeText(appCtx, message, Toast.LENGTH_LONG).show();
                     if (success && updated != null) {
+                        storageForBle.saveActiveTelemetry(updated);
                         dbHelper.insert(updated);
-                        WearSyncManager.syncTelemetry(context, updated);
+                        ToggAppWidgetProvider.updateAllWidgets(appCtx);
+                        WearSyncManager.syncTelemetry(appCtx, updated);
+                        MainActivity current = MainActivity.getInstance();
+                        if (current != null) current.onVehicleCommandCompleted(updated);
                     }
                 } finally { pending.finish(); }
             });

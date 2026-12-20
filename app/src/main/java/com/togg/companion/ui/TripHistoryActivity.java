@@ -222,6 +222,9 @@ public final class TripHistoryActivity extends Activity {
     private void renderTripList(List<TripEfficiencyRecord> trips,
                                 TripEfficiencyRecord.BackendPollerStatus status) {
         listContainer.removeAllViews();
+        if (status != null && status.latestVehicle != null) {
+            listContainer.addView(buildLatestVehicleCard(status.latestVehicle));
+        }
         if (trips == null || trips.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText(status != null
@@ -236,6 +239,103 @@ public final class TripHistoryActivity extends Activity {
 
         for (TripEfficiencyRecord t : trips) {
             listContainer.addView(buildTripCard(t));
+        }
+    }
+
+    private View buildLatestVehicleCard(TripEfficiencyRecord.LatestVehicleSnapshot snap) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.card_bg_mint);
+        card.setPadding(dp(15), dp(14), dp(15), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(12);
+        card.setLayoutParams(lp);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("Son Araç Durumu (Salt Okunur)");
+        title.setTextColor(getColor(R.color.accent_togg));
+        title.setTextSize(13f);
+        title.setTypeface(null, Typeface.BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView stateBadge = new TextView(this);
+        stateBadge.setBackgroundResource(R.drawable.badge_pill);
+        stateBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        stateBadge.setText(snap.formatDrivingStateTr());
+        stateBadge.setTextColor(getColor("DRIVING".equals(snap.drivingState) ? R.color.status_green : R.color.text_secondary));
+        stateBadge.setTextSize(11f);
+        stateBadge.setTypeface(null, Typeface.BOLD);
+        header.addView(stateBadge);
+        card.addView(header);
+
+        StringBuilder line1 = new StringBuilder();
+        line1.append("Batarya: ").append(snap.batterySoc != null ? "%" + snap.batterySoc : "—");
+        if (snap.estimatedRangeKm != null) line1.append(" · ").append(snap.estimatedRangeKm).append(" km");
+        if (Boolean.TRUE.equals(snap.isCharging)) {
+            line1.append(" · Şarj oluyor");
+            if (Double.isFinite(snap.chargePowerKw) && snap.chargePowerKw > 0) {
+                line1.append(String.format(TR, " (%.1f kW)", snap.chargePowerKw));
+            }
+        }
+        TextView tvLine1 = new TextView(this);
+        tvLine1.setText(line1.toString());
+        tvLine1.setTextColor(getColor(R.color.text_primary));
+        tvLine1.setTextSize(13f);
+        tvLine1.setTypeface(null, Typeface.BOLD);
+        tvLine1.setPadding(0, dp(6), 0, dp(2));
+        card.addView(tvLine1);
+
+        StringBuilder line2 = new StringBuilder();
+        line2.append("12V: ").append(snap.lowVoltageSoc != null ? "%" + snap.lowVoltageSoc : "—");
+        line2.append(" · Kilit: ").append(snap.isLocked == null ? "—" : snap.isLocked ? "Kilitli" : "Açık");
+        if (Double.isFinite(snap.odometerKm) && snap.odometerKm > 0) {
+            line2.append(String.format(TR, " · %.0f km", snap.odometerKm));
+        }
+        TextView tvLine2 = new TextView(this);
+        tvLine2.setText(line2.toString());
+        tvLine2.setTextColor(getColor(R.color.text_secondary));
+        tvLine2.setTextSize(12f);
+        card.addView(tvLine2);
+
+        String cabinStr = Double.isFinite(snap.cabinTempC) ? String.format(TR, "%.1f°C", snap.cabinTempC) : "—";
+        String outStr = Double.isFinite(snap.outsideTempC) ? String.format(TR, "%.1f°C", snap.outsideTempC) : "—";
+        TextView tvLine3 = new TextView(this);
+        tvLine3.setText("Kabin: " + cabinStr + " · Dış: " + outStr + " · Ölçüm: " + snap.formatMeasuredDateTr());
+        tvLine3.setTextColor(getColor(R.color.text_muted));
+        tvLine3.setTextSize(11.5f);
+        tvLine3.setPadding(0, dp(2), 0, 0);
+        card.addView(tvLine3);
+
+        if (snap.hasUsableCoordinates()) {
+            Button btnMap = new Button(this);
+            btnMap.setText("Haritada Aç");
+            btnMap.setTextColor(getColor(R.color.accent_togg));
+            btnMap.setBackgroundResource(R.drawable.btn_outline);
+            btnMap.setTextSize(12f);
+            LinearLayout.LayoutParams mapLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+            mapLp.topMargin = dp(8);
+            btnMap.setLayoutParams(mapLp);
+            btnMap.setPadding(dp(14), 0, dp(14), 0);
+            btnMap.setOnClickListener(v -> openCoordinatesInMap(snap.latitude, snap.longitude));
+            card.addView(btnMap);
+        }
+        return card;
+    }
+
+    private void openCoordinatesInMap(double lat, double lon) {
+        android.net.Uri geoUri = android.net.Uri.parse(
+                String.format(Locale.US, "geo:%f,%f?q=%f,%f(Togg)", lat, lon, lat, lon));
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW, geoUri);
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Harita uygulaması bulunamadı.", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -307,22 +407,37 @@ public final class TripHistoryActivity extends Activity {
     }
 
     private void openTripDetail(final TripEfficiencyRecord summaryRecord) {
-        showTripDetailDialog(summaryRecord);
-        client.fetchTripDetail(summaryRecord.id, new TripBackendApiClient.TripDetailCallback() {
+        final TextView[] distValueRef = new TextView[1];
+        final AlertDialog dialog = showTripDetailDialog(summaryRecord, distValueRef);
+        client.fetchTripDetailFull(summaryRecord.id, new TripBackendApiClient.TripDetailFullCallback() {
             @Override
-            public void onSuccess(TripEfficiencyRecord detail) {
-                // Summary list endpoint already embeds full fields; silent validation complete.
+            public void onSuccess(TripEfficiencyRecord.TripDetailPayload detail) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || dialog == null || !dialog.isShowing()) return;
+                    if (distValueRef[0] == null) return;
+                    if (detail != null && detail.distribution != null) {
+                        distValueRef[0].setText(detail.distribution.formatSummaryTr());
+                    } else {
+                        distValueRef[0].setText("Kalibrasyon verisi henüz yeterli değil");
+                    }
+                });
             }
 
             @Override
             public void onError(String message) {
                 AppLog.event(TripHistoryActivity.this, "TRIPS_API", "DETAIL_READ_WARN " + message);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || dialog == null || !dialog.isShowing()) return;
+                    if (distValueRef[0] != null) {
+                        distValueRef[0].setText("Kalibrasyon dağılımı alınamadı");
+                    }
+                });
             }
         });
     }
 
-    private void showTripDetailDialog(TripEfficiencyRecord t) {
-        if (isFinishing() || isDestroyed()) return;
+    private AlertDialog showTripDetailDialog(TripEfficiencyRecord t, TextView[] distValueRef) {
+        if (isFinishing() || isDestroyed()) return null;
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
@@ -364,20 +479,29 @@ public final class TripHistoryActivity extends Activity {
         addDetailRow(box, "Dış ve Hedef Sıcaklık", t.formatTemperatureSummaryTr());
         addDetailRow(box, "Kabin Sıcaklığı", t.formatCabinSummaryTr());
         addDetailRow(box, "İklimlendirme Özeti", t.hvacSummary);
+        if (!t.hvacSegmentLabels.isEmpty()) {
+            StringBuilder timeline = new StringBuilder();
+            for (int i = 0; i < t.hvacSegmentLabels.size(); i++) {
+                if (i > 0) timeline.append('\n');
+                timeline.append("• ").append(t.hvacSegmentLabels.get(i));
+            }
+            addDetailRow(box, "İklimlendirme Zaman Çizelgesi", timeline.toString());
+        }
         addDetailRow(box, "Isıtma / Soğutma Yükü", "Isıtma: " + heatLoad + " · Soğutma: " + coolLoad);
         addDetailRow(box, "Otomatik Mod ve Fan", "Otomatik: " + autoPct + " · Fan: " + fanAvg);
         addDetailRow(box, "Gözlem Kapsamı ve Model",
                 String.format(TR, "Klima kapsamı %%%d (%d örnek) · Kalibrasyon: %d yolculuk · %s",
                         Math.round(t.hvacCoverageRatio * 100), t.observationCount, t.calibrationTripCount, t.modelVersion));
+        distValueRef[0] = addDetailRow(box, "Kalibrasyon Dağılımı (LOOCV)", "Yükleniyor...");
 
-        new AlertDialog.Builder(this)
+        return new AlertDialog.Builder(this)
                 .setTitle("Yolculuk Verimlilik Detayı")
                 .setView(scroll)
                 .setPositiveButton("Kapat", null)
                 .show();
     }
 
-    private void addDetailRow(LinearLayout parent, String label, String value) {
+    private TextView addDetailRow(LinearLayout parent, String label, String value) {
         TextView lbl = new TextView(this);
         lbl.setText(label);
         lbl.setTextColor(getColor(R.color.text_muted));
@@ -391,6 +515,7 @@ public final class TripHistoryActivity extends Activity {
         val.setTextSize(13f);
         val.setTypeface(null, Typeface.BOLD);
         parent.addView(val);
+        return val;
     }
 
     private void showBackendSettingsDialog() {
@@ -434,25 +559,10 @@ public final class TripHistoryActivity extends Activity {
         etToken.setText(storage.getTripBackendToken());
         form.addView(etToken);
 
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Yolculuk Sunucusu Ayarları")
                 .setView(form)
-                .setPositiveButton(R.string.btn_save, (d, w) -> {
-                    try {
-                        String validUrl = TripBackendApiClient.normalizeAndValidateBaseUrl(etUrl.getText().toString());
-                        String rawTok = etToken.getText().toString().trim();
-                        if (rawTok.length() < 12) {
-                            Toast.makeText(this, "API anahtarı en az 12 karakter olmalıdır.", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        storage.setTripBackendUrl(validUrl);
-                        storage.setTripBackendToken(rawTok);
-                        Toast.makeText(this, "Yolculuk sunucusu ayarları kaydedildi.", Toast.LENGTH_SHORT).show();
-                        refreshTrips();
-                    } catch (IllegalArgumentException err) {
-                        Toast.makeText(this, err.getMessage(), Toast.LENGTH_LONG).show();
-                    }
-                })
+                .setPositiveButton(R.string.btn_save, null)
                 .setNeutralButton("Temizle", (d, w) -> {
                     storage.setTripBackendUrl("");
                     storage.setTripBackendToken("");
@@ -460,7 +570,27 @@ public final class TripHistoryActivity extends Activity {
                     Toast.makeText(this, "Yolculuk sunucusu bilgileri temizlendi.", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton(R.string.btn_cancel, null)
-                .show();
+                .create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                String validUrl = TripBackendApiClient.normalizeAndValidateBaseUrl(etUrl.getText().toString());
+                String rawTok = etToken.getText().toString().trim();
+                if (rawTok.length() < 12) {
+                    etToken.setError("API anahtarı en az 12 karakter olmalıdır.");
+                    Toast.makeText(this, "API anahtarı en az 12 karakter olmalıdır.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                storage.setTripBackendUrl(validUrl);
+                storage.setTripBackendToken(rawTok);
+                Toast.makeText(this, "Yolculuk sunucusu ayarları kaydedildi.", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+                refreshTrips();
+            } catch (IllegalArgumentException err) {
+                etUrl.setError(err.getMessage());
+                Toast.makeText(this, err.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private int dp(int value) {

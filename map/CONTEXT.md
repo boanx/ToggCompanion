@@ -6,9 +6,9 @@ Read `map/AGENTS.md` first for routing and name collisions, then open `effects/C
 
 | Universe | Meaning in `ToggCompanion` | Rule for editors |
 |---|---|---|
-| **`live`** | Active production path in `:app` (v1.1) and `:wear` (v1.0). | Implement, test, and cite against these. |
+| **`live`** | Active production path in `:app` (v1.3.1) and `:wear` (v1.3.1). | Implement, test, and cite against these. |
 | **`leftover`** | Still compiled and wired for backward compatibility or transitional local gating (`AbrpActivity`, `DigitalKey`/`DigitalKeyManager`, `TrumoreBridge`). | Touch only when compatibility or retirement is explicitly in scope. |
-| **`ghost`** | Declared in `AndroidManifest.xml`, enums, or historical docs, but intentionally disabled or unverified (`ACTION_CLIMATE_*`, `ACTION_DEFROST`, `ACTION_DRIVE_MODE_*`, `VehicleCommand.EMOTOR_STOP`, retired `AbrpJobService`). | Do **not** implement fake local state transitions or enable against unverified vehicle frames. |
+| **`ghost`** | Declared in `AndroidManifest.xml`, enums, or historical docs, but intentionally disabled or unverified (`ACTION_DEFROST`, `ACTION_DRIVE_MODE_*`, `VehicleCommand.EMOTOR_STOP`, retired `AbrpJobService`). | Do **not** implement fake local state transitions or enable against unverified vehicle frames. |
 
 ## Verification baseline
 

@@ -20,12 +20,12 @@ End-to-end smartwatch subsystem spanning the phone-side Google Wearable Data Lay
 ## Shape
 
 - Phone side (`app/src/main/java/com/togg/companion/wearable/`):
-  - `WearSyncManager` (`WearSyncManager.java:22`): pushes `syncTelemetry` (`:115`) and `syncDigitalKey` (`:63`) DataItems to connected watch nodes.
-  - `PhoneWearListenerService` (`PhoneWearListenerService.java:24`, `app/src/main/AndroidManifest.xml:186`): handles watch messages (`onMessageReceived` `:28`) for live TVA telemetry refresh and BLE vehicle commands via `VehicleBleManager`.
+  - `WearSyncManager` (`WearSyncManager.java`): pushes `syncTelemetry` (including `climate_active`, `cabin_temp`, `target_temp`, and `JSONObject` message payload with `chgKw`, `tiresSummary`, `addr`, `clim`, `cabin`, `target`) and `syncDigitalKey` (`dk_can_trunk`, `dk_can_climate`) DataItems to connected watch nodes.
+  - `PhoneWearListenerService` (`PhoneWearListenerService.java`, `app/src/main/AndroidManifest.xml`): handles watch messages (`onMessageReceived`) for live TVA telemetry refresh (preserving live climate state when REST omits `HvacInfo`), cloud gRPC `climate_start`/`climate_stop` relay via `TvaClimateGrpcClient`, and BLE vehicle commands (`lock`/`unlock`/`trunk_open`/`trunk_close`) via `VehicleBleManager` with widget & UI sync.
 - Watch side (`wear/src/main/java/com/togg/companion/wear/`):
-  - `WatchWearableListenerService` (`WatchWearableListenerService.java:24`): receives DataItems (`onDataChanged` `:31`) and command replies (`onMessageReceived` `:105`), persisting to `WatchDataStore` (`WatchDataStore.java:15`) and refreshing `ToggTileService` (`ToggTileService.java:27`).
-  - `WatchTelemetry` (`WatchTelemetry.java:15`): watch domain snapshot with relative age string (`:56`) and Haversine/bearing distance string (`:70`); never displays placeholder numbers before initial sync (`WatchDataStore.hasTelemetry` `:96`).
-  - `wear/.../MainActivity` (`MainActivity.java:38`): circular AMOLED UI, haptic refresh request, GPS listener active strictly while visible (`onStop` unregisters), dynamic compass bearing, and one-tap Google Maps walk-to-car intent.
+  - `WatchWearableListenerService` (`WatchWearableListenerService.java`): receives DataItems (`onDataChanged`) and reconciled JSON messages/command replies (`onMessageReceived`, posting `Toast` on the main looper), persisting to `WatchDataStore` and refreshing `ToggTileService`.
+  - `WatchTelemetry` (`WatchTelemetry.java`): watch domain snapshot with climate state/temps, relative age string, and Haversine/bearing distance string (returns `"Konum verisi yok"` when coordinates are missing); never displays placeholder numbers before initial sync (`WatchDataStore.hasTelemetry`).
+  - `wear/.../MainActivity` (`MainActivity.java`): circular AMOLED UI with HV/12V battery, tires, parked address/compass (guarded when coordinates are absent), **Uzaktan İklimlendirme** card (`climate_start`/`climate_stop` via phone cloud session), **Dijital Anahtar** card with Lock/Unlock and **Bagaj** confirmation dialog (`trunk_open`/`trunk_close`), haptic refresh request, GPS listener active strictly while visible (`onStop` unregisters), and one-tap Google Maps walk-to-car intent.
 
 ## Connected to
 

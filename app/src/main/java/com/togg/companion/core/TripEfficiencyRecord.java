@@ -294,6 +294,8 @@ public final class TripEfficiencyRecord {
 
     public static final class BackendPollerStatus {
         public final String providerKind;
+        public final String configSource;
+        public final String maskedVin;
         public final String drivingState;
         public final long lastVehicleMeasuredAtMs;
         public final String modelVersion;
@@ -320,7 +322,17 @@ public final class TripEfficiencyRecord {
                                    long lastVehicleMeasuredAtMs, String modelVersion,
                                    boolean liveSecretsConfigured, List<String> missingSecrets,
                                    String lastErrorCode, LatestVehicleSnapshot latestVehicle) {
+            this(providerKind, "", "", drivingState, lastVehicleMeasuredAtMs, modelVersion,
+                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle);
+        }
+
+        public BackendPollerStatus(String providerKind, String configSource, String maskedVin,
+                                   String drivingState, long lastVehicleMeasuredAtMs, String modelVersion,
+                                   boolean liveSecretsConfigured, List<String> missingSecrets,
+                                   String lastErrorCode, LatestVehicleSnapshot latestVehicle) {
             this.providerKind = providerKind != null ? providerKind : "synthetic";
+            this.configSource = configSource != null ? configSource : "";
+            this.maskedVin = maskedVin != null ? maskedVin : "";
             this.drivingState = drivingState != null ? drivingState : "UNKNOWN";
             this.lastVehicleMeasuredAtMs = lastVehicleMeasuredAtMs;
             this.modelVersion = modelVersion != null ? modelVersion : "";
@@ -332,49 +344,34 @@ public final class TripEfficiencyRecord {
             this.latestVehicle = latestVehicle;
         }
 
-        private String formatMissingSecretsLabel() {
-            if (missingSecrets.isEmpty()) {
-                return "TOGG_VIN, TOGG_REFRESH_TOKEN";
-            }
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < missingSecrets.size(); i++) {
-                if (i > 0) sb.append(", ");
-                sb.append(missingSecrets.get(i));
-            }
-            return sb.toString();
-        }
-
         public String formatSummaryTr() {
             if ("live".equalsIgnoreCase(providerKind) && !liveSecretsConfigured) {
-                return "Kaynak: Canlı · Cloudflare Worker Secrets bekleniyor ("
-                        + formatMissingSecretsLabel() + ")";
+                return "Araç bağlantısı bekleniyor";
             }
             if ("TOGG_AUTH_EXPIRED".equals(lastErrorCode)) {
-                return "Kaynak: Canlı · Oturum yenileme gerekli (TOGG_REFRESH_TOKEN)";
+                return "Oturum yenileme gerekli";
             }
             if ("TOGG_VIN_PERMISSION_DENIED".equals(lastErrorCode)) {
-                return "Kaynak: Canlı · Şasi (VIN) yetkisi reddedildi";
+                return "Araç erişim yetkisi reddedildi";
             }
             if ("TOGG_VEHICLE_NOT_FOUND".equals(lastErrorCode)) {
-                return "Kaynak: Canlı · Şasi (VIN) hesapta bulunamadı";
+                return "Şasi numarası hesapta bulunamadı";
             }
-            String stateTr = "DRIVING".equals(drivingState) ? "Sürüşte (1 dk örnekleme)"
-                    : "PARKED".equals(drivingState) ? "Park Halinde (5 dk örnekleme)" : "Beklemede";
-            String srcTr = "live".equalsIgnoreCase(providerKind) ? "Canlı" : "Sentetik Doğrulama";
-            return "Kaynak: " + srcTr + " · " + stateTr;
+            String stateTr = "DRIVING".equals(drivingState) ? "Sürüşte"
+                    : "PARKED".equals(drivingState) ? "Park Halinde" : "Beklemede";
+            String srcTr = "live".equalsIgnoreCase(providerKind) ? "Canlı" : "Test";
+            String vinSuffix = maskedVin.isEmpty() ? "" : " · " + maskedVin;
+            return srcTr + " · " + stateTr + vinSuffix;
         }
 
         public String formatEmptyListMessageTr() {
             if ("live".equalsIgnoreCase(providerKind) && !liveSecretsConfigured) {
-                return "Canlı yoklamayı başlatmak için Cloudflare Worker Secrets üzerinden "
-                        + formatMissingSecretsLabel()
-                        + " anahtarlarını tanımlayın (veya yerel terminalde npm run setup:togg çalıştırın). "
-                        + "Tanımlandıktan sonra 1 dakika içinde ilk araç okuması otomatik başlar.";
+                return "Bulut yolculuk kaydını başlatmak için aşağıdan Togg ID hesabınızı bağlayın.";
             }
             if ("live".equalsIgnoreCase(providerKind)) {
-                return "Canlı Togg Cloud bağlantısı etkin. Araç ilk sürüş veya park özetini yayınladığında kayıtlar burada otomatik görünecektir.";
+                return "Araç bağlantısı etkin. İlk sürüş tamamlandığında kayıtlar burada otomatik görünür.";
             }
-            return "Sunucuda henüz kaydedilmiş yolculuk bulunmuyor.";
+            return "Henüz kaydedilmiş yolculuk bulunmuyor.";
         }
     }
 
@@ -414,6 +411,8 @@ public final class TripEfficiencyRecord {
             LatestVehicleSnapshot latest = parseLatestVehicleSnapshot(st.optJSONObject("latestVehicle"));
             status = new BackendPollerStatus(
                     st.optString("providerKind", "synthetic"),
+                    optNonNullString(st, "configSource"),
+                    optNonNullString(st, "maskedVin"),
                     st.optString("drivingState", "UNKNOWN"),
                     optLongOrZero(st, "lastVehicleMeasuredAtMs"),
                     st.optString("modelVersion", ""),

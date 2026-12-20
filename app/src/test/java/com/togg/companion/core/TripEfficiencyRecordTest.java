@@ -99,6 +99,10 @@ public class TripEfficiencyRecordTest {
     public void backendBaseUrlEnforcesHttpsAndRejectsEmbeddedCredentials() {
         assertEquals("https://trips.example.workers.dev",
                 TripBackendApiClient.normalizeAndValidateBaseUrl("https://trips.example.workers.dev/api/v1/trips/"));
+        assertEquals("https://trips.example.workers.dev",
+                TripBackendApiClient.normalizeAndValidateBaseUrl("https://trips.example.workers.dev/api/v1/config"));
+        assertEquals("https://trips.example.workers.dev",
+                TripBackendApiClient.normalizeAndValidateBaseUrl("https://trips.example.workers.dev/api/v1/status/"));
         assertEquals("http://127.0.0.1:8787",
                 TripBackendApiClient.normalizeAndValidateBaseUrl("http://127.0.0.1:8787/"));
         assertEquals("http://10.0.2.2:8787",
@@ -125,6 +129,7 @@ public class TripEfficiencyRecordTest {
                 + "\"trips\":[],"
                 + "\"status\":{"
                 + "\"providerKind\":\"live\","
+                + "\"configSource\":\"none\","
                 + "\"liveSecretsConfigured\":false,"
                 + "\"missingSecrets\":[\"TOGG_VIN\",\"TOGG_REFRESH_TOKEN\"],"
                 + "\"drivingState\":\"UNKNOWN\","
@@ -136,11 +141,12 @@ public class TripEfficiencyRecordTest {
         TripEfficiencyRecord.TripListPayload parsed = TripEfficiencyRecord.parseTripsPayload(json);
         assertTrue(parsed.trips.isEmpty());
         assertEquals("live", parsed.status.providerKind);
+        assertEquals("none", parsed.status.configSource);
         assertFalse(parsed.status.liveSecretsConfigured);
         assertEquals(2, parsed.status.missingSecrets.size());
         assertEquals("LIVE_SECRETS_MISSING", parsed.status.lastErrorCode);
-        assertTrue(parsed.status.formatSummaryTr().contains("TOGG_VIN, TOGG_REFRESH_TOKEN"));
-        assertTrue(parsed.status.formatEmptyListMessageTr().contains("npm run setup:togg"));
+        assertEquals("Araç bağlantısı bekleniyor", parsed.status.formatSummaryTr());
+        assertTrue(parsed.status.formatEmptyListMessageTr().contains("Togg ID"));
     }
 
     @Test
@@ -149,6 +155,8 @@ public class TripEfficiencyRecordTest {
                 + "\"trips\":[],"
                 + "\"status\":{"
                 + "\"providerKind\":\"live\","
+                + "\"configSource\":\"app\","
+                + "\"maskedVin\":\"NL1••••••••••8899\","
                 + "\"liveSecretsConfigured\":true,"
                 + "\"drivingState\":\"PARKED\","
                 + "\"lastVehicleMeasuredAtMs\":1763500000000,"
@@ -169,6 +177,9 @@ public class TripEfficiencyRecordTest {
                 + "\"longitude\":28.9784"
                 + "}}}";
         TripEfficiencyRecord.TripListPayload listPayload = TripEfficiencyRecord.parseTripsPayload(listJson);
+        assertEquals("app", listPayload.status.configSource);
+        assertEquals("NL1••••••••••8899", listPayload.status.maskedVin);
+        assertTrue(listPayload.status.formatSummaryTr().contains("NL1••••••••••8899"));
         assertNotNull(listPayload.status.latestVehicle);
         assertEquals(Integer.valueOf(78), listPayload.status.latestVehicle.batterySoc);
         assertEquals(Integer.valueOf(392), listPayload.status.latestVehicle.estimatedRangeKm);

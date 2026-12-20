@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -16,14 +17,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
- * Strictly read-only HTTP client for the independent Trip History &amp; Efficiency backend API.
+ * HTTP client for the Trip History &amp; Efficiency Cloudflare Worker API.
  *
- * <p>Security &amp; isolation invariants:
+ * <p>Security invariants:
  * <ul>
- *   <li>Only performs {@code GET /api/v1/trips} and {@code GET /api/v1/trips/{id}}.</li>
- *   <li>Never polls Trumore/TVA, never collects local vehicle telemetry, never uploads trips,
- *       and never reads or transmits Togg ID OAuth tokens or vehicle VINs.</li>
- *   <li>Requires {@code https://} for remote hosts and refuses redirects so the read-only
+ *   <li>Reads trips via {@code GET /api/v1/trips} and {@code GET /api/v1/trips/{id}}.</li>
+ *   <li>Provisions/clears the Worker's dedicated live polling credentials only on explicit user
+ *       action via {@code POST /api/v1/config} and {@code DELETE /api/v1/config}.</li>
+ *   <li>Requires {@code https://} for remote hosts and refuses redirects so the
  *       {@code Authorization: Bearer} token is never forwarded to another origin.</li>
  * </ul>
  */
@@ -42,6 +43,11 @@ public final class TripBackendApiClient {
 
     public interface TripDetailFullCallback {
         void onSuccess(TripEfficiencyRecord.TripDetailPayload detail);
+        void onError(String message);
+    }
+
+    public interface ConfigActionCallback {
+        void onSuccess(String maskedVin);
         void onError(String message);
     }
 
@@ -66,7 +72,7 @@ public final class TripBackendApiClient {
             } catch (ApiException apiError) {
                 callback.onError(apiError.getMessage());
             } catch (Exception error) {
-                callback.onError("Yolculuk geçmişi sunucusuna ulaşılamadı. Bağlantıyı ve sunucu adresini kontrol edin.");
+                callback.onError("Bulut sunucusuna ulaşılamadı. Bağlantıyı ve adresi kontrol edin.");
             }
         }, "togg-trip-history-list").start();
     }
@@ -108,9 +114,58 @@ public final class TripBackendApiClient {
         }, "togg-trip-history-detail").start();
     }
 
+    public void saveLiveVehicleConfig(String rawVin, String ownerId, String refreshToken, ConfigActionCallback callback) {
+        if (callback == null) return;
+        new Thread(() -> {
+            try {
+                String baseUrl = normalizeAndValidateBaseUrl(storage.getTripBackendUrl());
+                String token = requireApiToken(storage.getTripBackendToken());
+                String vin = rawVin == null ? "" : rawVin.trim().toUpperCase(Locale.ROOT);
+                if (!vin.matches("[A-HJ-NPR-Z0-9]{17}") || SecureTokenStorage.DEMO_VIN.equalsIgnoreCase(vin)) {
+                    throw new IllegalArgumentException("17 haneli geçerli bir araç şasi numarası (VIN) girin.");
+                }
+                String rt = refreshToken == null ? "" : refreshToken.trim();
+                if (rt.length() < 20) {
+                    throw new IllegalArgumentException("Geçerli bir Togg ID oturum yenileme anahtarı alınamadı.");
+                }
+                JSONObject payload = new JSONObject();
+                payload.put("vin", vin);
+                payload.put("ownerId", ownerId == null ? "" : ownerId.trim());
+                payload.put("refreshToken", rt);
+                String body = executeConfigRequest(baseUrl + "/api/v1/config", "POST", token, payload.toString());
+                JSONObject res = new JSONObject(body);
+                callback.onSuccess(res.optString("maskedVin", ""));
+            } catch (IllegalArgumentException configError) {
+                callback.onError(configError.getMessage());
+            } catch (ApiException apiError) {
+                callback.onError(apiError.getMessage());
+            } catch (Exception error) {
+                callback.onError("Bulut araç bağlantısı kaydedilemedi. Bağlantıyı kontrol edin.");
+            }
+        }, "togg-trip-config-save").start();
+    }
+
+    public void clearLiveVehicleConfig(ConfigActionCallback callback) {
+        if (callback == null) return;
+        new Thread(() -> {
+            try {
+                String baseUrl = normalizeAndValidateBaseUrl(storage.getTripBackendUrl());
+                String token = requireApiToken(storage.getTripBackendToken());
+                executeConfigRequest(baseUrl + "/api/v1/config", "DELETE", token, null);
+                callback.onSuccess("");
+            } catch (IllegalArgumentException configError) {
+                callback.onError(configError.getMessage());
+            } catch (ApiException apiError) {
+                callback.onError(apiError.getMessage());
+            } catch (Exception error) {
+                callback.onError("Bulut araç bağlantısı kaldırılamadı.");
+            }
+        }, "togg-trip-config-clear").start();
+    }
+
     public static String normalizeAndValidateBaseUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
-            throw new IllegalArgumentException("Önce Sunucu Ayarları ekranından yolculuk sunucusu adresini girin.");
+            throw new IllegalArgumentException("Önce sunucu adresini girin.");
         }
         String candidate = rawUrl.trim();
         URL parsed;
@@ -132,7 +187,7 @@ public final class TripBackendApiClient {
         }
         boolean isLocalLoopback = "127.0.0.1".equals(host) || "localhost".equals(host) || "10.0.2.2".equals(host);
         if (!"https".equals(protocol) && !("http".equals(protocol) && isLocalLoopback)) {
-            throw new IllegalArgumentException("Güvenlik için uzak yolculuk sunucusu HTTPS kullanmalıdır.");
+            throw new IllegalArgumentException("Güvenlik için uzak sunucu HTTPS kullanmalıdır.");
         }
         String path = parsed.getPath() == null ? "" : parsed.getPath();
         while (path.endsWith("/")) {
@@ -140,6 +195,10 @@ public final class TripBackendApiClient {
         }
         if (path.endsWith("/api/v1/trips")) {
             path = path.substring(0, path.length() - "/api/v1/trips".length());
+        } else if (path.endsWith("/api/v1/config")) {
+            path = path.substring(0, path.length() - "/api/v1/config".length());
+        } else if (path.endsWith("/api/v1/status")) {
+            path = path.substring(0, path.length() - "/api/v1/status".length());
         } else if (path.endsWith("/api/v1")) {
             path = path.substring(0, path.length() - "/api/v1".length());
         }
@@ -150,23 +209,42 @@ public final class TripBackendApiClient {
 
     static String requireApiToken(String rawToken) {
         if (rawToken == null || rawToken.trim().length() < 12) {
-            throw new IllegalArgumentException("Geçerli salt okunur API erişim anahtarı (en az 12 karakter) gerekli.");
+            throw new IllegalArgumentException("Geçerli API anahtarı (en az 12 karakter) gerekli.");
         }
         return rawToken.trim();
     }
 
     private static String executeReadOnlyGet(String requestUrl, String bearerToken) throws IOException, ApiException {
+        return executeHttp(requestUrl, "GET", bearerToken, null, 12_000, 12_000);
+    }
+
+    private static String executeConfigRequest(String requestUrl, String method, String bearerToken, String jsonBody)
+            throws IOException, ApiException {
+        return executeHttp(requestUrl, method, bearerToken, jsonBody, 15_000, 20_000);
+    }
+
+    private static String executeHttp(String requestUrl, String method, String bearerToken, String jsonBody,
+                                      int connectTimeoutMs, int readTimeoutMs) throws IOException, ApiException {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(requestUrl).openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(12_000);
-            conn.setReadTimeout(12_000);
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setUseCaches(false);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Cache-Control", "no-store");
             conn.setRequestProperty("Authorization", "Bearer " + bearerToken);
+            if (jsonBody != null) {
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes);
+                }
+            }
 
             int code = conn.getResponseCode();
             InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
@@ -175,17 +253,23 @@ public final class TripBackendApiClient {
             if (code >= 200 && code < 300) {
                 return body;
             }
+            String serverMsg = extractSafeErrorField(body);
             if (code == 401 || code == 403) {
-                throw new ApiException("Yetkisiz erişim (HTTP " + code + "). Sunucu API erişim anahtarını kontrol edin.");
+                throw new ApiException(serverMsg.isEmpty()
+                        ? "Yetkisiz erişim (HTTP " + code + "). API anahtarını kontrol edin."
+                        : serverMsg);
             }
             if (code == 404) {
-                throw new ApiException("Yolculuk kaydı veya API yolu bulunamadı (HTTP 404).");
+                throw new ApiException(serverMsg.isEmpty()
+                        ? "Kayıt veya adres bulunamadı (HTTP 404)."
+                        : serverMsg);
             }
             if (code >= 300 && code < 400) {
-                throw new ApiException("Sunucu yönlendirmesi güvenlik nedeniyle reddedildi (HTTP " + code + "). Doğrudan HTTPS adresini girin.");
+                throw new ApiException("Sunucu yönlendirmesi güvenlik nedeniyle reddedildi (HTTP " + code + ").");
             }
-            String serverMsg = extractSafeErrorField(body);
-            throw new ApiException("Sunucu hatası (HTTP " + code + ")" + (serverMsg.isEmpty() ? "." : ": " + serverMsg));
+            throw new ApiException(serverMsg.isEmpty()
+                    ? "Sunucu hatası (HTTP " + code + ")."
+                    : serverMsg);
         } finally {
             if (conn != null) {
                 conn.disconnect();
@@ -213,7 +297,7 @@ public final class TripBackendApiClient {
         try {
             JSONObject obj = new JSONObject(body);
             String msg = obj.optString("error", "").replaceAll("[\\r\\n\\t]+", " ").trim();
-            return msg.length() > 120 ? msg.substring(0, 120) + "..." : msg;
+            return msg.length() > 140 ? msg.substring(0, 140) + "..." : msg;
         } catch (Exception ignored) {
             return "";
         }

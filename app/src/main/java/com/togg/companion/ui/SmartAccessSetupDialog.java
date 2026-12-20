@@ -3,150 +3,198 @@ package com.togg.companion.ui;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
-import com.togg.companion.core.VehicleBleManager;
+import com.togg.companion.R;
 import com.togg.companion.core.AppLog;
+import com.togg.companion.core.SmartAccessCertificate;
+import com.togg.companion.core.VehicleBleManager;
 import com.togg.companion.data.SecureTokenStorage;
 import com.togg.companion.data.SmartAccessAccountStorage;
 import com.togg.companion.data.remote.SmartAccessInvitationClient;
 
 import java.util.Locale;
 
-/** Normal account provisioning UI; invitation metadata cannot activate access. */
+/** Streamlined dark-glass Smart Access key setup with Shared vs Master mode switch. */
 final class SmartAccessSetupDialog {
     private SmartAccessSetupDialog() { }
 
     static AlertDialog show(Activity activity, SecureTokenStorage storage, VehicleBleManager manager,
                             Runnable onStatusChanged) {
         if (activity.isFinishing() || activity.isDestroyed()) return null;
-        int padding = Math.round(20 * activity.getResources().getDisplayMetrics().density);
+
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(padding, padding / 2, padding, padding / 2);
+        content.setBackgroundColor(activity.getColor(R.color.card_bg));
+        content.setPadding(dp(activity, 20), dp(activity, 16), dp(activity, 20), dp(activity, 12));
+
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(content);
 
-        TextView explanation = new TextView(activity);
-        explanation.setText("Araç bilgilerinizi doğrulayın ve dijital anahtarınızı etkinleştirin.\n\n"
-                + "Önemli (Master Anahtar / Aynı Kullanıcı Adı): Trumore ana dijital anahtarının EC P-256 özel anahtarı donanım tabanlı AndroidKeyStore içinde uygulama kimliğine (UID) kilitlidir; aynı Togg ID ile giriş yapılsa bile başka bir uygulamaya veya telefona kopyalanamaz. 'Yeni dijital anahtar oluştur' işlemi sunucuda yeni sahip anahtarı üretir (OWNER_PHONE_CONFLICT) ve Trumore'daki mevcut anahtarı devre dışı bırakabilir. Trumore anahtarınızı bozmadan kullanmak için aşağıdaki 'Paylaşılan Anahtar' akışını tercih edin.");
-        content.addView(explanation);
+        // 2-pill mode selector
+        LinearLayout modeRow = new LinearLayout(activity);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setBackgroundResource(R.drawable.tile_bg);
+        modeRow.setPadding(dp(activity, 4), dp(activity, 4), dp(activity, 4), dp(activity, 4));
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrLp.bottomMargin = dp(activity, 12);
+        content.addView(modeRow, mrLp);
+
+        TextView tabShared = modePill(activity, "Paylaşılan (Önerilen)");
+        TextView tabMaster = modePill(activity, "Ana Anahtar");
+        modeRow.addView(tabShared, new LinearLayout.LayoutParams(0, dp(activity, 36), 1f));
+        modeRow.addView(tabMaster, new LinearLayout.LayoutParams(0, dp(activity, 36), 1f));
+
+        TextView hint = new TextView(activity);
+        hint.setTextColor(activity.getColor(R.color.text_secondary));
+        hint.setTextSize(12.5f);
+        hint.setPadding(0, 0, 0, dp(activity, 10));
+        content.addView(hint);
 
         TextView vinLabel = new TextView(activity);
-        vinLabel.setText("Araç şasi numarası (VIN)");
+        vinLabel.setText("Şasi Numarası (VIN)");
+        vinLabel.setTextColor(activity.getColor(R.color.text_muted));
+        vinLabel.setTextSize(11.5f);
         content.addView(vinLabel);
+
         EditText vinInput = new EditText(activity);
         vinInput.setSingleLine(true);
         vinInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         vinInput.setText(storage.isDemoVin() ? "" : storage.getVin());
-        vinInput.setHint("17 haneli gerçek araç VIN'i");
-        content.addView(vinInput);
+        vinInput.setHint("17 haneli VIN");
+        vinInput.setHintTextColor(activity.getColor(R.color.text_muted));
+        vinInput.setTextColor(activity.getColor(R.color.text_primary));
+        vinInput.setBackgroundResource(R.drawable.tile_bg);
+        vinInput.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
+        LinearLayout.LayoutParams viLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        viLp.topMargin = dp(activity, 4);
+        viLp.bottomMargin = dp(activity, 12);
+        content.addView(vinInput, viLp);
 
-        TextView identityLabel = new TextView(activity);
-        identityLabel.setText("Trumore kullanıcı kimliği (truId)");
-        content.addView(identityLabel);
+        // Hidden internal truId holder synced automatically from manager
         EditText identityInput = new EditText(activity);
-        identityInput.setSingleLine(true);
-        identityInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         String configured = manager.getConfiguredTruId();
         identityInput.setText(configured == null || configured.trim().isEmpty()
                 ? manager.getSuggestedTruId() : configured);
-        identityInput.setHint("Togg ID hesabındaki kullanıcı kimliği");
-        content.addView(identityInput);
-        identityLabel.setVisibility(android.view.View.GONE);
-        identityInput.setVisibility(android.view.View.GONE);
-
-        CheckBox owner = new CheckBox(activity);
-        owner.setText("Aracın sahibiyim");
-        owner.setChecked(storage.getOwnerId().isEmpty());
-        content.addView(owner);
-        TextView ownerNote = new TextView(activity);
-        ownerNote.setText("Paylaşılan araçta bu seçeneği kapatın. Erişim yetkisini sunucu doğrular.");
-        content.addView(ownerNote);
 
         TextView status = new TextView(activity);
-        status.setPadding(0, padding / 2, 0, padding / 2);
-        status.setText(AppLog.userMessage(activity, "BLE", manager.getAccessStatusText(), "Dijital anahtar kurulumu veya bağlantı bekleniyor."));
-        content.addView(status);
+        status.setBackgroundResource(R.drawable.tile_bg);
+        status.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
+        status.setTextColor(activity.getColor(R.color.accent_togg));
+        status.setTextSize(12.5f);
+        status.setText(AppLog.userMessage(activity, "BLE", manager.getAccessStatusText(),
+                "Anahtar kurulumu bekleniyor."));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.bottomMargin = dp(activity, 12);
+        content.addView(status, stLp);
 
-        Button fetch = new Button(activity);
-        fetch.setText("Dijital anahtarı etkinleştir");
-        content.addView(fetch);
-        Button authenticate = new Button(activity);
-        authenticate.setText("Kayıtlı anahtarla oturumu aç");
-        content.addView(authenticate);
-        Button create = new Button(activity);
-        create.setText("Yeni dijital anahtar oluştur");
-        content.addView(create);
-        Button login = new Button(activity);
-        login.setText("Togg ID ile giriş yap");
-        content.addView(login);
-
-        TextView guestNote = new TextView(activity);
         SmartAccessAccountStorage guestStorage = new SmartAccessAccountStorage(activity);
-        guestNote.setText(guestStorage.hasAccount()
-                ? "Ayrı paylaşılan anahtar hesabı kayıtlı. Daveti inceleyip kabul edin, ardından paylaşılan anahtarı etkinleştirin (BLE sertifikası çevrimdışı da çalışır)."
-                : "Mevcut Trumore anahtarını korumak için ayrı paylaşılan anahtar hesabıyla giriş yapın; ardından daveti inceleyin.");
-        content.addView(guestNote);
-        Button guestLogin = new Button(activity);
-        guestLogin.setText("Paylaşılan anahtar hesabıyla giriş yap");
+
+        // Shared mode container
+        LinearLayout sharedPane = new LinearLayout(activity);
+        sharedPane.setOrientation(LinearLayout.VERTICAL);
+        Button guestLogin = primaryButton(activity, guestStorage.hasAccount()
+                ? "Paylaşılan Hesabı Yenile" : "Paylaşılan Hesapla Giriş");
         guestLogin.setEnabled(guestStorage.isAvailable());
-        content.addView(guestLogin);
-        Button invitationPreview = new Button(activity);
-        invitationPreview.setText("Paylaşılan anahtar davetini incele");
+        addBtn(sharedPane, guestLogin, activity);
+
+        Button invitationPreview = outlineButton(activity, "Davet Bağlantısını İncele", R.color.accent_togg);
         invitationPreview.setEnabled(guestStorage.isAvailable());
-        content.addView(invitationPreview);
-        Button acceptInvitation = new Button(activity);
-        acceptInvitation.setText("İncelenen daveti kabul et");
+        addBtn(sharedPane, invitationPreview, activity);
+
+        Button acceptInvitation = outlineButton(activity, "Daveti Kabul Et", R.color.status_green);
         acceptInvitation.setEnabled(false);
-        content.addView(acceptInvitation);
-        Button guestCertificate = new Button(activity);
-        guestCertificate.setText("Paylaşılan anahtarı etkinleştir");
+        acceptInvitation.setVisibility(View.GONE);
+        addBtn(sharedPane, acceptInvitation, activity);
+
+        Button guestCertificate = outlineButton(activity, "Paylaşılan Anahtarı Etkinleştir", R.color.text_primary);
         guestCertificate.setEnabled(guestStorage.isAvailable());
-        content.addView(guestCertificate);
+        addBtn(sharedPane, guestCertificate, activity);
+        content.addView(sharedPane);
+
+        // Master mode container
+        LinearLayout masterPane = new LinearLayout(activity);
+        masterPane.setOrientation(LinearLayout.VERTICAL);
+        Button fetch = primaryButton(activity, "Dijital Anahtarı Etkinleştir");
+        addBtn(masterPane, fetch, activity);
+        Button authenticate = outlineButton(activity, "Kayıtlı Anahtarla Oturum Aç", R.color.accent_togg);
+        addBtn(masterPane, authenticate, activity);
+        Button create = outlineButton(activity, "Yeni Anahtar Oluştur", R.color.status_amber);
+        addBtn(masterPane, create, activity);
+        Button login = outlineButton(activity, "Togg ID Girişi", R.color.text_secondary);
+        addBtn(masterPane, login, activity);
+        content.addView(masterPane);
+
+        boolean[] isSharedMode = {true};
         String[] selectedInvitation = {null};
 
+        Runnable updateModeUi = () -> {
+            boolean shared = isSharedMode[0];
+            tabShared.setBackgroundResource(shared ? R.drawable.tab_selected_bg : android.R.color.transparent);
+            tabShared.setTextColor(activity.getColor(shared ? R.color.accent_togg : R.color.text_muted));
+            tabShared.setTypeface(null, shared ? Typeface.BOLD : Typeface.NORMAL);
+            tabMaster.setBackgroundResource(!shared ? R.drawable.tab_selected_bg : android.R.color.transparent);
+            tabMaster.setTextColor(activity.getColor(!shared ? R.color.accent_togg : R.color.text_muted));
+            tabMaster.setTypeface(null, !shared ? Typeface.BOLD : Typeface.NORMAL);
+            sharedPane.setVisibility(shared ? View.VISIBLE : View.GONE);
+            masterPane.setVisibility(shared ? View.GONE : View.VISIBLE);
+            hint.setText(shared
+                    ? "Mevcut Trumore anahtarınızı etkilemeden ayrı hesapla davet kullanır."
+                    : "Yeni ana anahtar oluşturmak Trumore'daki mevcut anahtarı sıfırlayabilir.");
+        };
+        tabShared.setOnClickListener(v -> { isSharedMode[0] = true; updateModeUi.run(); });
+        tabMaster.setOnClickListener(v -> { isSharedMode[0] = false; updateModeUi.run(); });
+        updateModeUi.run();
+
         AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle("Smart Access kurulumu")
+                .setTitle("Dijital Anahtar Kurulumu")
                 .setView(scroll)
                 .setNegativeButton("Kapat", null)
                 .create();
+
         VehicleBleManager.OnAccessStateChangeListener listener = state -> activity.runOnUiThread(() -> {
             if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
-            status.setText(AppLog.userMessage(activity, "BLE", manager.getAccessStatusText(), "Dijital anahtar kurulumu veya bağlantı bekleniyor."));
+            status.setText(AppLog.userMessage(activity, "BLE", manager.getAccessStatusText(),
+                    "Anahtar kurulumu bekleniyor."));
             onStatusChanged.run();
         });
+
         VehicleBleManager.AccessCallback callback = (success, message) -> activity.runOnUiThread(() -> {
             if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
             fetch.setEnabled(true);
             authenticate.setEnabled(true);
             create.setEnabled(true);
-            String current = manager.getAccessStatusText();
-            status.setText(AppLog.userMessage(activity, "BLE", message, success ? "Dijital anahtar hazır." : "Dijital anahtar yetkilendirilemedi. Hesabı ve araç onayını kontrol edin."));
+            status.setText(AppLog.userMessage(activity, "BLE", message,
+                    success ? "Dijital anahtar hazır." : "Anahtar yetkilendirilemedi."));
             onStatusChanged.run();
         });
+
         Runnable markPending = () -> {
             fetch.setEnabled(false);
             authenticate.setEnabled(false);
             create.setEnabled(false);
             status.setText("İşlem sürüyor...");
         };
+
         fetch.setOnClickListener(view -> {
-            if (!owner.isChecked() && guestStorage.hasAccount()) {
-                guestCertificate.performClick();
-                return;
-            }
             syncIdentityInput(manager, identityInput);
             if (!saveInputs(activity, storage, manager, vinInput, identityInput, status)) return;
             markPending.run();
-            manager.prepareSmartAccess(identityInput.getText().toString().trim(), owner.isChecked(), callback);
+            manager.prepareSmartAccess(identityInput.getText().toString().trim(), true, callback);
         });
         authenticate.setOnClickListener(view -> {
             syncIdentityInput(manager, identityInput);
@@ -154,7 +202,7 @@ final class SmartAccessSetupDialog {
             if (configuredIdentity == null || !identityInput.getText().toString().trim().equals(configuredIdentity)) {
                 String msg = "Önce dijital anahtarı etkinleştirin.";
                 status.setText(msg);
-                android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_LONG).show();
+                Toast.makeText(activity, msg, Toast.LENGTH_LONG).show();
                 return;
             }
             if (!saveInputs(activity, storage, manager, vinInput, identityInput, status)) return;
@@ -179,68 +227,95 @@ final class SmartAccessSetupDialog {
         invitationPreview.setOnClickListener(view -> {
             EditText linkInput = new EditText(activity);
             linkInput.setHint("Trumore davet bağlantısı");
+            linkInput.setTextColor(activity.getColor(R.color.text_primary));
+            linkInput.setHintTextColor(activity.getColor(R.color.text_muted));
+            linkInput.setBackgroundResource(R.drawable.tile_bg);
+            linkInput.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
             linkInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            new AlertDialog.Builder(activity).setTitle("Davet bilgilerini incele")
-                    .setMessage("Davet bağlantısını yapıştırın. Bu adım daveti kabul etmez.")
-                    .setView(linkInput).setNegativeButton("İptal", null)
-                    .setPositiveButton("Bilgileri al", (prompt, which) -> {
+            new AlertDialog.Builder(activity)
+                    .setTitle("Davet Bağlantısı")
+                    .setView(linkInput)
+                    .setNegativeButton("İptal", null)
+                    .setPositiveButton("İncele", (prompt, which) -> {
                         String selectedLink = linkInput.getText().toString();
                         selectedInvitation[0] = null;
                         acceptInvitation.setEnabled(false);
+                        acceptInvitation.setVisibility(View.GONE);
                         invitationPreview.setEnabled(false);
-                        status.setText("Davet bilgileri alınıyor...");
+                        status.setText("Davet inceleniyor...");
                         new SmartAccessInvitationClient(activity).preview(selectedLink,
                                 new SmartAccessInvitationClient.Callback() {
-                            private void show(String message) {
-                                activity.runOnUiThread(() -> {
-                                    if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
-                                    invitationPreview.setEnabled(true);
-                                    status.setText(AppLog.userMessage(activity, "KEY", message, "İşlem tamamlanamadı. Hesabınızı, davetin geçerliliğini ve araç sahibi onayını kontrol edin."));
+                                    private void showMsg(String message) {
+                                        activity.runOnUiThread(() -> {
+                                            if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
+                                            invitationPreview.setEnabled(true);
+                                            status.setText(AppLog.userMessage(activity, "KEY", message,
+                                                    "Davet okunamadı."));
+                                        });
+                                    }
+
+                                    @Override
+                                    public void onPreview(String message) {
+                                        activity.runOnUiThread(() -> {
+                                            if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
+                                            selectedInvitation[0] = selectedLink;
+                                            acceptInvitation.setEnabled(true);
+                                            acceptInvitation.setVisibility(View.VISIBLE);
+                                        });
+                                        showMsg(message);
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        showMsg(message);
+                                    }
                                 });
-                            }
-                            @Override public void onPreview(String message) {
-                                activity.runOnUiThread(() -> {
-                                    if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
-                                    selectedInvitation[0] = selectedLink;
-                                    acceptInvitation.setEnabled(true);
-                                });
-                                show(message);
-                            }
-                            @Override public void onError(String message) { show(message); }
-                        });
                     }).show();
         });
+
         SmartAccessInvitationClient.AccessCallback guestCallback = new SmartAccessInvitationClient.AccessCallback() {
-            private void show(String message) {
+            private void showMsg(String message) {
                 activity.runOnUiThread(() -> {
                     if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
                     invitationPreview.setEnabled(true);
                     guestCertificate.setEnabled(true);
                     guestLogin.setEnabled(true);
-                    status.setText(AppLog.userMessage(activity, "KEY", message, "İşlem tamamlanamadı. Hesabınızı, davetin geçerliliğini ve araç sahibi onayını kontrol edin."));
+                    status.setText(AppLog.userMessage(activity, "KEY", message,
+                            "İşlem tamamlanamadı."));
                 });
             }
-            @Override public void onAccepted(String message) { AppLog.event(activity, "KEY", message); show("Davet kabul edildi. Araç sahibi onayını tamamlayıp paylaşılan anahtarı etkinleştirin."); }
-            @Override public void onError(String message) { show(message); }
-            @Override public void onCertificate(com.togg.companion.core.SmartAccessCertificate value) {
+
+            @Override
+            public void onAccepted(String message) {
+                AppLog.event(activity, "KEY", message);
+                showMsg("Davet kabul edildi. Araç sahibi onayından sonra anahtarı etkinleştirin.");
+            }
+
+            @Override
+            public void onError(String message) {
+                showMsg(message);
+            }
+
+            @Override
+            public void onCertificate(SmartAccessCertificate value) {
                 activity.runOnUiThread(() -> {
                     if (!dialog.isShowing() || activity.isFinishing() || activity.isDestroyed()) return;
                     identityInput.setText(value.truId);
-                    owner.setChecked(false);
                     manager.useSharedCertificate(value, (success, message) -> {
                         AppLog.event(activity, "KEY", message);
-                        show(success ? "Paylaşılan anahtar hazır. Aracın yakınında bağlantı kurun." : "Anahtar etkinleştirilemedi. Hesabı ve araç sahibi onayını kontrol edin.");
+                        showMsg(success ? "Paylaşılan anahtar hazır." : "Anahtar etkinleştirilemedi.");
                     });
                 });
             }
         };
+
         Runnable guestPending = () -> {
             acceptInvitation.setEnabled(false);
             guestCertificate.setEnabled(false);
             invitationPreview.setEnabled(false);
             guestLogin.setEnabled(false);
-            status.setText("Paylaşılan anahtar işlemi sürüyor...");
+            status.setText("İşlem sürüyor...");
         };
         acceptInvitation.setOnClickListener(view -> {
             String link = selectedInvitation[0];
@@ -252,6 +327,7 @@ final class SmartAccessSetupDialog {
             guestPending.run();
             new SmartAccessInvitationClient(activity).fetchCertificate(storage.getVin(), guestCallback);
         });
+
         dialog.setOnShowListener(ignored -> manager.addAccessListener(listener));
         dialog.setOnDismissListener(ignored -> manager.removeAccessListener(listener));
         dialog.show();
@@ -272,18 +348,58 @@ final class SmartAccessSetupDialog {
                                       EditText vinInput, EditText identityInput, TextView status) {
         String vin = vinInput.getText().toString().trim().toUpperCase(Locale.ROOT);
         if (!vin.matches("[A-HJ-NPR-Z0-9]{17}")) {
-            vinInput.setError("17 haneli gerçek VIN girin.");
+            vinInput.setError("17 haneli VIN girin.");
             return false;
         }
         if (identityInput.getText().toString().trim().isEmpty()) {
-            String msg = "Hesap bilgileri eksik. Togg ID ile yeniden giriş yapın.";
+            String msg = "Togg ID ile yeniden giriş yapın.";
             status.setText(msg);
-            android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show();
             return false;
         }
         if (!vin.equals(storage.getVin()) || manager.isDemoConnected()) manager.disconnect();
         storage.setVin(vin);
         storage.setDemoMode(false);
         return true;
+    }
+
+    private static TextView modePill(Activity activity, String text) {
+        TextView tv = new TextView(activity);
+        tv.setText(text);
+        tv.setTextSize(12f);
+        tv.setGravity(Gravity.CENTER);
+        return tv;
+    }
+
+    private static Button primaryButton(Activity activity, String text) {
+        Button b = new Button(activity);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13f);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setTextColor(activity.getColor(R.color.white));
+        b.setBackgroundResource(R.drawable.btn_gradient);
+        return b;
+    }
+
+    private static Button outlineButton(Activity activity, String text, int colorRes) {
+        Button b = new Button(activity);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12.5f);
+        b.setTextColor(activity.getColor(colorRes));
+        b.setBackgroundResource(R.drawable.btn_outline);
+        return b;
+    }
+
+    private static void addBtn(LinearLayout parent, Button b, Activity activity) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 44));
+        lp.bottomMargin = dp(activity, 8);
+        parent.addView(b, lp);
+    }
+
+    private static int dp(Activity activity, int value) {
+        return Math.round(value * activity.getResources().getDisplayMetrics().density);
     }
 }

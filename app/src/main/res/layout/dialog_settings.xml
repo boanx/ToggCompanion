@@ -14,17 +14,126 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="14dp"
-        android:text="@string/settings_title"
+        android:layout_marginBottom="16dp"
+        android:text="Ayarlar"
         android:textColor="@color/text_primary"
-        android:textSize="18sp"
+        android:textSize="20sp"
         android:textStyle="bold" />
 
-    <!-- Togg ID Direct Login Card -->
+    <!-- Group 1: Hesap ve Araç -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
+        android:layout_marginBottom="14dp"
+        android:background="@drawable/tile_bg"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Hesap ve Araç"
+                android:textColor="@color/accent_togg"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_auth_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/badge_pill"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="3dp"
+                android:text="Bağlı değil"
+                android:textColor="@color/status_amber"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_togg_login"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:background="@drawable/btn_gradient"
+                android:text="Togg ID Girişi"
+                android:textAllCaps="false"
+                android:textColor="@color/white"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btn_togg_logout"
+                android:layout_width="wrap_content"
+                android:layout_height="42dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/btn_outline"
+                android:paddingHorizontal="14dp"
+                android:text="Çıkış"
+                android:textAllCaps="false"
+                android:textColor="@color/status_red"
+                android:textSize="12.5sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Plaka"
+            android:textColor="@color/text_muted"
+            android:textSize="11.5sp" />
+
+        <EditText
+            android:id="@+id/et_plate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@color/card_inner"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Şasi Numarası (VIN)"
+            android:textColor="@color/text_muted"
+            android:textSize="11.5sp" />
+
+        <EditText
+            android:id="@+id/et_vin"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@color/card_inner"
+            android:inputType="textCapCharacters|textNoSuggestions"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Group 2: Bulut ve Bağlantılar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="14dp"
         android:background="@drawable/tile_bg"
         android:orientation="vertical"
         android:padding="14dp">
@@ -32,171 +141,167 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Togg ID Bağlantısı"
+            android:layout_marginBottom="10dp"
+            android:text="Bulut ve Bağlantılar"
             android:textColor="@color/accent_togg"
             android:textSize="13sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/tv_auth_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="Togg ID bağlı değil"
-            android:textColor="@color/text_muted"
-            android:textSize="12sp" />
-
         <Button
-            android:id="@+id/btn_togg_login"
+            android:id="@+id/btn_settings_trip_history"
             android:layout_width="match_parent"
             android:layout_height="44dp"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/btn_gradient"
-            android:text="Togg ID ile Giriş Yap"
-            android:textColor="@color/white"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/btn_outline"
+            android:text="Bulut Yolculuk Kaydı"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
             android:textSize="13sp"
             android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/btn_togg_logout"
+        <TextView
+            android:id="@+id/tv_settings_key_status"
             android:layout_width="match_parent"
-            android:layout_height="38dp"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="6dp"
+            android:text="Dijital Anahtar: Kurulum bekleniyor"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_settings_manage_key"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/btn_outline"
+                android:text="Dijital Anahtar"
+                android:textAllCaps="false"
+                android:textColor="@color/accent_purple"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btn_settings_sync_key"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/btn_outline"
+                android:text="Saate Aktar"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="12.5sp" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btn_settings_odometer_export"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:background="@drawable/btn_outline"
+            android:text="Kilometre Yedeği (Drive)"
+            android:textAllCaps="false"
+            android:textColor="@color/text_secondary"
+            android:textSize="12.5sp" />
+
+        <Button
+            android:id="@+id/btn_settings_abrp_shortcut"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/btn_outline"
-            android:text="Togg Hesabından Çıkış Yap"
-            android:textColor="@color/status_red"
-            android:textSize="12sp"
+            android:text="ABRP ve Harita"
+            android:textAllCaps="false"
+            android:textColor="@color/text_secondary"
+            android:textSize="12.5sp"
             android:visibility="gone" />
     </LinearLayout>
 
-    <Button
-        android:id="@+id/btn_settings_abrp_shortcut"
-        android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_marginTop="8dp"
-        android:background="@drawable/btn_outline"
-        android:text="Yol Tarifi"
-        android:textColor="@color/accent_togg"
-        android:textSize="13sp"
-        android:textStyle="bold" />
-
-    <Button
-        android:id="@+id/btn_settings_odometer_export"
+    <!-- Group 3: Görünüm ve Araçlar -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Kilometre paylaşımı"
-        android:textColor="@color/accent_togg" />
-
-    <Button
-        android:id="@+id/btn_settings_trip_history"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Yolculuk geçmişi ve verimlilik"
-        android:textColor="@color/accent_togg" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="Akıllı Saat ve Dijital Anahtar Eşleme"
-        android:textColor="@color/accent_togg"
-        android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/tv_settings_key_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="Anahtar Tanımsız"
-        android:textColor="@color/text_secondary" />
-
-    <Button
-        android:id="@+id/btn_settings_manage_key"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Dijital Anahtar Ekle / Yönet" />
-
-    <Button
-        android:id="@+id/btn_settings_sync_key"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Saate Aktar" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="Görünüm"
-        android:textColor="@color/accent_togg"
-        android:textStyle="bold" />
-
-    <RadioGroup
-        android:id="@+id/rg_app_theme"
-        android:visibility="gone"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content">
-        <RadioButton android:id="@+id/rb_theme_system" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Sistem Varsayılanı" />
-        <RadioButton android:id="@+id/rb_theme_dark" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Karanlık Mod" />
-        <RadioButton android:id="@+id/rb_theme_light" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Aydınlık Mod" />
-    </RadioGroup>
-
-    <Button
-        android:id="@+id/btn_settings_customize_cards"
-        android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_marginTop="8dp"
-        android:layout_marginBottom="8dp"
-        android:background="@drawable/btn_outline"
-        android:text="Kart Sıralaması ve Görünümü"
-        android:textColor="@color/accent_togg"
-        android:textSize="13sp"
-        android:textStyle="bold" />
-
-    <Button
-        android:id="@+id/btn_settings_customize_quick_actions"
-        android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_marginBottom="12dp"
-        android:background="@drawable/btn_outline"
-        android:text="Hızlı Komut Butonlarını Düzenle"
-        android:textColor="@color/accent_togg"
-        android:textSize="13sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/settings_plate_label"
-        android:textColor="@color/text_secondary"
-        android:textSize="12sp" />
-
-    <EditText
-        android:id="@+id/et_plate"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="12dp"
         android:background="@drawable/tile_bg"
-        android:padding="10dp"
-        android:textColor="@color/text_primary"
-        android:textSize="14sp" />
+        android:orientation="vertical"
+        android:padding="14dp">
 
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/settings_vin_label"
-        android:textColor="@color/text_secondary"
-        android:textSize="12sp" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:text="Görünüm ve Araçlar"
+            android:textColor="@color/accent_togg"
+            android:textSize="13sp"
+            android:textStyle="bold" />
 
-    <EditText
-        android:id="@+id/et_vin"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="12dp"
-        android:background="@drawable/tile_bg"
-        android:padding="10dp"
-        android:textColor="@color/text_primary"
-        android:textSize="14sp" />
+        <RadioGroup
+            android:id="@+id/rg_app_theme"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone">
+            <RadioButton android:id="@+id/rb_theme_system" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Sistem" />
+            <RadioButton android:id="@+id/rb_theme_dark" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Karanlık" />
+            <RadioButton android:id="@+id/rb_theme_light" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Aydınlık" />
+        </RadioGroup>
 
-    <Button android:id="@+id/btn_settings_logs" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Uygulama günlüğünü paylaş" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_settings_customize_cards"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/btn_outline"
+                android:text="Kart Düzeni"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="12.5sp" />
+
+            <Button
+                android:id="@+id/btn_settings_customize_quick_actions"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/btn_outline"
+                android:text="Hızlı Butonlar"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="12.5sp" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btn_settings_open_trumore"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/btn_outline"
+            android:text="Trumore'u Aç"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_togg"
+            android:textSize="12.5sp" />
+
+        <Button
+            android:id="@+id/btn_settings_logs"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:background="@drawable/badge_pill"
+            android:text="Tanılama Günlüğünü Paylaş"
+            android:textAllCaps="false"
+            android:textColor="@color/text_muted"
+            android:textSize="11.5sp" />
+    </LinearLayout>
 </LinearLayout>
 </ScrollView>

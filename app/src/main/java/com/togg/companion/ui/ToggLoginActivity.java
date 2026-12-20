@@ -23,6 +23,8 @@ import com.togg.companion.data.SmartAccessAccountStorage;
 
 public final class ToggLoginActivity extends Activity {
     public static final String EXTRA_SMART_ACCESS_ACCOUNT = "smart_access_guest_account";
+    public static final String EXTRA_BACKEND_POLLER_ACCOUNT = "backend_poller_account";
+    public static final String RESULT_EXTRA_REFRESH_TOKEN = "backend_refresh_token";
 
     private WebView webView;
     private ProgressBar progressBar;
@@ -32,6 +34,7 @@ public final class ToggLoginActivity extends Activity {
     private String codeVerifier;
     private boolean isHandled = false;
     private boolean smartAccessAccount;
+    private boolean backendPollerAccount;
     private String oauthState;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -39,6 +42,7 @@ public final class ToggLoginActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         smartAccessAccount = getIntent().getBooleanExtra(EXTRA_SMART_ACCESS_ACCOUNT, false);
+        backendPollerAccount = getIntent().getBooleanExtra(EXTRA_BACKEND_POLLER_ACCOUNT, false);
         setContentView(R.layout.activity_togg_login);
 
         webView = findViewById(R.id.web_view);
@@ -135,7 +139,7 @@ public final class ToggLoginActivity extends Activity {
         oauthState = ToggAuthManager.generateCodeVerifier();
         String authUrl = ToggAuthManager.buildAuthorizationUrl(codeChallenge)
                 + "&state=" + Uri.encode(oauthState);
-        if (smartAccessAccount) {
+        if (smartAccessAccount || backendPollerAccount) {
             authUrl += "&prompt=login";
         }
         webView.loadUrl(authUrl);
@@ -177,6 +181,19 @@ public final class ToggLoginActivity extends Activity {
             ToggAuthManager.exchangeCodeForToken(code, codeVerifier, new ToggAuthManager.TokenCallback() {
                 @Override
                 public void onSuccess(String accessToken, String refreshToken) {
+                    if (backendPollerAccount) {
+                        if (refreshToken == null || refreshToken.trim().isEmpty()) {
+                            onError("Yenileme anahtarı alınamadı.");
+                            return;
+                        }
+                        runOnUiThread(() -> {
+                            android.content.Intent result = new android.content.Intent()
+                                    .putExtra(RESULT_EXTRA_REFRESH_TOKEN, refreshToken.trim());
+                            setResult(RESULT_OK, result);
+                            finish();
+                        });
+                        return;
+                    }
                     SecureTokenStorage storage = new SecureTokenStorage(ToggLoginActivity.this);
                     if (smartAccessAccount) {
                         try {

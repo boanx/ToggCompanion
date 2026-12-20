@@ -70,17 +70,74 @@ export class ToggCloudHttpError extends Error {
   }
 }
 
+export interface StoredLiveVehicleConfig {
+  vin: string;
+  ownerId: string;
+  refreshToken: string;
+  updatedAtMs: number;
+}
+
 export interface LiveSecretsInspection {
   configured: boolean;
   missingSecrets: string[];
   hasOwnerId: boolean;
 }
 
+export interface LiveConfigInspection extends LiveSecretsInspection {
+  configSource: 'app' | 'env' | 'none';
+  maskedVin: string | null;
+}
+
+export function isValidLiveVin(rawVin: string | undefined): boolean {
+  const vin = (rawVin ?? '').trim().toUpperCase();
+  return vin.length === 17 && vin !== DEMO_VIN && /^[A-HJ-NPR-Z0-9]{17}$/.test(vin);
+}
+
+export function maskVin(rawVin: string | undefined): string | null {
+  const vin = (rawVin ?? '').trim().toUpperCase();
+  if (!isValidLiveVin(vin)) {
+    return null;
+  }
+  return `${vin.slice(0, 3)}••••••••••${vin.slice(13)}`;
+}
+
+export async function loadStoredLiveConfig(
+  db: D1Database
+): Promise<StoredLiveVehicleConfig | null> {
+  try {
+    const row = await db
+      .prepare(
+        'SELECT vin, owner_id, refresh_token, updated_at_ms FROM live_vehicle_config WHERE id = 1'
+      )
+      .first<{
+        vin: unknown;
+        owner_id: unknown;
+        refresh_token: unknown;
+        updated_at_ms: unknown;
+      }>();
+    if (!row) return null;
+    const vin = typeof row.vin === 'string' ? row.vin.trim().toUpperCase() : '';
+    const ownerId = typeof row.owner_id === 'string' ? row.owner_id.trim() : '';
+    const refreshToken = typeof row.refresh_token === 'string' ? row.refresh_token.trim() : '';
+    const updatedAtMs = Number(row.updated_at_ms ?? 0);
+    if (!isValidLiveVin(vin) || refreshToken.length === 0) {
+      return null;
+    }
+    return {
+      vin,
+      ownerId,
+      refreshToken,
+      updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : 0,
+    };
+  } catch {
+    // Gracefully handle older test DBs before migration 0004 is applied.
+    return null;
+  }
+}
+
 export function inspectLiveSecrets(env: Partial<Env>): LiveSecretsInspection {
   const missing: string[] = [];
-  const vin = (env.TOGG_VIN ?? '').trim().toUpperCase();
-  const validVin = vin.length === 17 && vin !== DEMO_VIN && /^[A-HJ-NPR-Z0-9]{17}$/.test(vin);
-  if (!validVin) {
+  if (!isValidLiveVin(env.TOGG_VIN)) {
     missing.push('TOGG_VIN');
   }
 
@@ -97,6 +154,28 @@ export function inspectLiveSecrets(env: Partial<Env>): LiveSecretsInspection {
     configured: missing.length === 0,
     missingSecrets: missing,
     hasOwnerId: (env.TOGG_OWNER_ID ?? '').trim().length > 0,
+  };
+}
+
+export async function inspectLiveConfig(
+  db: D1Database,
+  env: Partial<Env>
+): Promise<LiveConfigInspection> {
+  const stored = await loadStoredLiveConfig(db);
+  if (stored) {
+    return {
+      configured: true,
+      missingSecrets: [],
+      hasOwnerId: stored.ownerId.length > 0,
+      configSource: 'app',
+      maskedVin: maskVin(stored.vin),
+    };
+  }
+  const envCheck = inspectLiveSecrets(env);
+  return {
+    ...envCheck,
+    configSource: envCheck.configured ? 'env' : 'none',
+    maskedVin: envCheck.configured ? maskVin(env.TOGG_VIN) : null,
   };
 }
 
@@ -218,8 +297,9 @@ interface TokenGrantResult {
 }
 
 /**
- * Strictly read-only Togg Cloud TelemetryProvider backed solely by Cloudflare Worker Secrets
- * and D1 OAuth refresh-token rotation caching. Never sends vehicle commands or logs secrets.
+ * Strictly read-only Togg Cloud TelemetryProvider backed by in-app provisioned D1 config
+ * (preferred) or Cloudflare Worker Secrets, plus D1 OAuth refresh-token rotation caching.
+ * Never sends vehicle commands or logs secrets.
  */
 export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
   readonly sourceKey: string;
@@ -228,22 +308,65 @@ export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
   private readonly db: D1Database;
   private readonly env: Partial<Env>;
   private readonly fetchFn: typeof fetch;
+  private readonly storedConfig: StoredLiveVehicleConfig | null;
 
-  constructor(db: D1Database, env: Partial<Env>, fetchFn?: typeof fetch) {
+  constructor(
+    db: D1Database,
+    env: Partial<Env>,
+    fetchFn?: typeof fetch,
+    storedConfig?: StoredLiveVehicleConfig | null
+  ) {
     this.db = db;
     this.env = env;
     this.fetchFn = fetchFn ?? globalThis.fetch.bind(globalThis);
-    this.sourceKey = deriveNonReversibleVehicleSourceKey(env.TOGG_VIN);
+    this.storedConfig = storedConfig ?? null;
+    const vin = this.getEffectiveVin();
+    this.sourceKey = deriveNonReversibleVehicleSourceKey(vin);
+  }
+
+  static async create(
+    db: D1Database,
+    env: Partial<Env>,
+    fetchFn?: typeof fetch
+  ): Promise<LiveToggCloudTelemetryProvider> {
+    const storedConfig = await loadStoredLiveConfig(db);
+    return new LiveToggCloudTelemetryProvider(db, env, fetchFn, storedConfig);
+  }
+
+  private getEffectiveVin(): string {
+    if (this.storedConfig && isValidLiveVin(this.storedConfig.vin)) {
+      return this.storedConfig.vin.trim().toUpperCase();
+    }
+    return (this.env.TOGG_VIN ?? '').trim().toUpperCase();
+  }
+
+  private getEffectiveOwnerId(): string {
+    if (this.storedConfig) {
+      return this.storedConfig.ownerId.trim();
+    }
+    return (this.env.TOGG_OWNER_ID ?? '').trim();
+  }
+
+  private getEffectiveRefreshToken(): string {
+    if (this.storedConfig && this.storedConfig.refreshToken.trim().length > 0) {
+      return this.storedConfig.refreshToken.trim();
+    }
+    return (this.env.TOGG_REFRESH_TOKEN ?? '').trim();
   }
 
   async pollSample(options: PollRequestOptions): Promise<TelemetrySample> {
-    const check = inspectLiveSecrets(this.env);
-    if (!check.configured) {
-      throw new LiveSecretsMissingError(check.missingSecrets);
+    const vin = this.getEffectiveVin();
+    const ownerId = this.getEffectiveOwnerId();
+    const usingStored = this.storedConfig !== null;
+    if (!usingStored) {
+      const check = inspectLiveSecrets(this.env);
+      if (!check.configured) {
+        throw new LiveSecretsMissingError(check.missingSecrets);
+      }
+    } else if (!isValidLiveVin(vin) || this.getEffectiveRefreshToken().length === 0) {
+      throw new LiveSecretsMissingError(['TOGG_VIN', 'TOGG_REFRESH_TOKEN']);
     }
 
-    const vin = (this.env.TOGG_VIN ?? '').trim().toUpperCase();
-    const ownerId = (this.env.TOGG_OWNER_ID ?? '').trim();
     const baseEndpoint = this.resolveBaseEndpoint();
 
     const session = await this.getOrRefreshToken(options.nowMs, options.signal, false);
@@ -347,6 +470,16 @@ export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
   }
 
   private async computeSeedFingerprint(): Promise<string> {
+    if (this.storedConfig) {
+      return sha256Hex(
+        [
+          'app',
+          this.storedConfig.vin.trim().toUpperCase(),
+          this.storedConfig.ownerId.trim(),
+          String(this.storedConfig.updatedAtMs),
+        ].join('|')
+      );
+    }
     const seedMaterial = [
       (this.env.TOGG_REFRESH_TOKEN ?? '').trim(),
       (this.env.TOGG_USERNAME ?? '').trim(),
@@ -384,7 +517,7 @@ export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
     const activeRefreshToken =
       cacheMatchesSeed && cached.refresh_token && cached.refresh_token.trim().length > 0
         ? cached.refresh_token.trim()
-        : (this.env.TOGG_REFRESH_TOKEN ?? '').trim();
+        : this.getEffectiveRefreshToken();
 
     let grantResult: TokenGrantResult | null = null;
     let refreshError: unknown = null;
@@ -406,8 +539,8 @@ export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
       }
     }
 
-    const username = (this.env.TOGG_USERNAME ?? '').trim();
-    const password = (this.env.TOGG_PASSWORD ?? '').trim();
+    const username = this.storedConfig ? '' : (this.env.TOGG_USERNAME ?? '').trim();
+    const password = this.storedConfig ? '' : (this.env.TOGG_PASSWORD ?? '').trim();
     if (!grantResult && username.length > 0 && password.length > 0) {
       grantResult = await this.requestOAuthToken(
         new URLSearchParams({
@@ -423,7 +556,7 @@ export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
       );
     }
 
-    const staticAccess = (this.env.TOGG_ACCESS_TOKEN ?? '').trim();
+    const staticAccess = this.storedConfig ? '' : (this.env.TOGG_ACCESS_TOKEN ?? '').trim();
     if (!grantResult && !forceRefresh && staticAccess.length > 0) {
       const expMs = decodeJwtExpMs(staticAccess) ?? nowMs + 5 * 60_000;
       if (expMs <= nowMs) {
@@ -466,6 +599,23 @@ export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
         nowMs
       )
       .run();
+
+    // Keep live_vehicle_config synced with the rotated refresh token without changing updated_at_ms
+    // so computeSeedFingerprint() remains stable across background token rotations.
+    if (
+      this.storedConfig &&
+      grantResult.refreshToken &&
+      grantResult.refreshToken !== this.storedConfig.refreshToken
+    ) {
+      try {
+        await this.db
+          .prepare('UPDATE live_vehicle_config SET refresh_token = ? WHERE id = 1 AND updated_at_ms = ?')
+          .bind(grantResult.refreshToken, this.storedConfig.updatedAtMs)
+          .run();
+      } catch {
+        // Non-fatal during pre-commit verification before row id=1 exists.
+      }
+    }
 
     return grantResult;
   }
@@ -536,4 +686,127 @@ export class LiveToggCloudTelemetryProvider implements TelemetryProvider {
       accessExpiresAtMs,
     };
   }
+}
+
+export interface SaveLiveConfigResult {
+  sourceKey: string;
+  maskedVin: string;
+  provider: LiveToggCloudTelemetryProvider;
+  sample: TelemetrySample;
+}
+
+export async function saveAndVerifyLiveConfig(
+  db: D1Database,
+  env: Partial<Env>,
+  input: { vin: string; ownerId?: string; refreshToken: string },
+  nowMs: number,
+  fetchFn?: typeof fetch
+): Promise<SaveLiveConfigResult> {
+  const vin = (input.vin ?? '').trim().toUpperCase();
+  const ownerId = (input.ownerId ?? '').trim();
+  const refreshToken = (input.refreshToken ?? '').trim();
+
+  if (!isValidLiveVin(vin)) {
+    throw new ToggCloudHttpError(
+      'INVALID_VIN',
+      400,
+      '17 haneli geçerli bir araç şasi numarası (VIN) girin.'
+    );
+  }
+  if (refreshToken.length < 20) {
+    throw new ToggCloudHttpError(
+      'INVALID_REFRESH_TOKEN',
+      400,
+      'Geçerli bir Togg ID oturum yenileme anahtarı gerekli.'
+    );
+  }
+
+  const candidateConfig: StoredLiveVehicleConfig = {
+    vin,
+    ownerId,
+    refreshToken,
+    updatedAtMs: nowMs,
+  };
+  const candidateProvider = new LiveToggCloudTelemetryProvider(db, env, fetchFn, candidateConfig);
+
+  // Verify credentials against Togg OAuth + VehicleInfo BEFORE overwriting any existing config row.
+  const previousCache = await db
+    .prepare('SELECT * FROM oauth_session_cache WHERE source_key = ?')
+    .bind(candidateProvider.sourceKey)
+    .first<OAuthCacheRow>();
+
+  let sample: TelemetrySample;
+  try {
+    sample = await candidateProvider.pollSample({ nowMs, timeoutMs: 8_000 });
+  } catch (err) {
+    // Restore previous cache row if verification failed for the same VIN.
+    if (previousCache) {
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO oauth_session_cache
+             (source_key, seed_fingerprint, access_token, refresh_token, access_expires_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          previousCache.source_key,
+          previousCache.seed_fingerprint,
+          previousCache.access_token,
+          previousCache.refresh_token,
+          previousCache.access_expires_at_ms,
+          previousCache.updated_at_ms
+        )
+        .run();
+    } else {
+      await db
+        .prepare('DELETE FROM oauth_session_cache WHERE source_key = ?')
+        .bind(candidateProvider.sourceKey)
+        .run();
+    }
+    throw err;
+  }
+
+  const updatedCache = await db
+    .prepare('SELECT refresh_token FROM oauth_session_cache WHERE source_key = ?')
+    .bind(candidateProvider.sourceKey)
+    .first<{ refresh_token: unknown }>();
+  const persistedRefresh =
+    updatedCache && typeof updatedCache.refresh_token === 'string' && updatedCache.refresh_token.trim().length > 0
+      ? updatedCache.refresh_token.trim()
+      : refreshToken;
+
+  await db
+    .prepare(
+      `INSERT OR REPLACE INTO live_vehicle_config
+         (id, vin, owner_id, refresh_token, updated_at_ms)
+       VALUES (1, ?, ?, ?, ?)`
+    )
+    .bind(vin, ownerId, persistedRefresh, nowMs)
+    .run();
+
+  await db.prepare(`DELETE FROM poller_state WHERE id = 'togg-live-unconfigured'`).run();
+
+  const verifiedConfig: StoredLiveVehicleConfig = {
+    vin,
+    ownerId,
+    refreshToken: persistedRefresh,
+    updatedAtMs: nowMs,
+  };
+  const verifiedProvider = new LiveToggCloudTelemetryProvider(db, env, fetchFn, verifiedConfig);
+
+  return {
+    sourceKey: verifiedProvider.sourceKey,
+    maskedVin: maskVin(vin) ?? vin,
+    provider: verifiedProvider,
+    sample,
+  };
+}
+
+export async function clearStoredLiveConfig(db: D1Database): Promise<void> {
+  const existing = await loadStoredLiveConfig(db);
+  if (existing) {
+    const sourceKey = deriveNonReversibleVehicleSourceKey(existing.vin);
+    await db.prepare('DELETE FROM oauth_session_cache WHERE source_key = ?').bind(sourceKey).run();
+    await db.prepare('DELETE FROM live_vehicle_config WHERE id = 1').run();
+  }
+  await db.prepare(`DELETE FROM poller_state WHERE id = 'togg-live-unconfigured'`).run();
 }

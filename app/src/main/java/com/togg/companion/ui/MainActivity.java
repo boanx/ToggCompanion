@@ -155,6 +155,8 @@ public final class MainActivity extends Activity {
     private TextView tvTpRL;
     private TextView tvTpRR;
     private TextView tvTpmsSensorStatus;
+    private BatteryArcGaugeView batteryDetailGauge;
+    private VehicleStatusVisualView tiresDetailVisual;
 
     // Page 4: İklimlendirme / HVAC
     private TextView tvCabinTemp;
@@ -162,6 +164,7 @@ public final class MainActivity extends Activity {
     private TextView tvOutdoorTemp;
     private TextView tvClimateStatus;
     private TextView tvControlTargetTemp;
+    private ClimateDialView climateDialView;
     private Button btnTempMinus;
     private Button btnTempPlus;
     private Button btnClimateToggle;
@@ -202,6 +205,7 @@ public final class MainActivity extends Activity {
     private TextView tvGpsCoords;
     private TextView tvParkDuration;
     private Button btnWalkToCar;
+    private LinearLayout locationMapContainer;
 
     // Global Actions
 
@@ -435,6 +439,7 @@ public final class MainActivity extends Activity {
         tvBatteryCapacity = findViewById(R.id.tv_battery_capacity);
         tvLastChargeKwh = findViewById(R.id.tv_last_charge_kwh);
         tvBatteryDiagnostics = findViewById(R.id.tv_battery_diagnostics);
+        batteryDetailGauge = findViewById(R.id.battery_detail_gauge);
 
         // Page 2: 12V Akü & Sistem
         tv12vSoc = findViewById(R.id.tv_12v_soc);
@@ -447,6 +452,7 @@ public final class MainActivity extends Activity {
         tvTpRL = findViewById(R.id.tv_tp_rl);
         tvTpRR = findViewById(R.id.tv_tp_rr);
         tvTpmsSensorStatus = findViewById(R.id.tv_tpms_sensor_status);
+        tiresDetailVisual = findViewById(R.id.tires_detail_visual);
 
         // Page 4: İklimlendirme / HVAC
         tvCabinTemp = findViewById(R.id.tv_cabin_temp);
@@ -458,6 +464,10 @@ public final class MainActivity extends Activity {
         btnTempPlus = findViewById(R.id.btn_temp_plus);
         btnClimateToggle = findViewById(R.id.btn_climate_toggle);
         btnDefrost = findViewById(R.id.btn_defrost);
+        climateDialView = findViewById(R.id.climate_dial_view);
+        if (climateDialView != null) {
+            climateDialView.setOnTemperatureChangeListener(this::setTargetTemperature);
+        }
 
         // Page 5: Kapılar & Güvenlik
         tvDoorStatus = findViewById(R.id.tv_door_status);
@@ -497,12 +507,27 @@ public final class MainActivity extends Activity {
         tvGpsCoords = findViewById(R.id.tv_gps_coords);
         tvParkDuration = findViewById(R.id.tv_park_duration);
         btnWalkToCar = findViewById(R.id.btn_walk_to_car);
+        locationMapContainer = findViewById(R.id.location_map_container);
+        View btnSendRouteFromMap = findViewById(R.id.btn_send_route_from_map);
+        if (btnSendRouteFromMap != null) {
+            btnSendRouteFromMap.setOnClickListener(v -> showSendToGezDialog(null));
+        }
+
+        // Drill-down back chips to Araç tab
+        int[] backIds = {
+                R.id.btn_back_from_battery,
+                R.id.btn_back_from_aux,
+                R.id.btn_back_from_tires,
+                R.id.btn_back_from_security
+        };
+        for (int id : backIds) {
+            View back = findViewById(id);
+            if (back != null) back.setOnClickListener(v -> selectTab(TAB_HOME));
+        }
 
         // Page 0: Ana Sayfa
         homeCardsContainer = findViewById(R.id.home_cards_container);
         btnCustomizeHome = null;
-        View legacyDigitalKeyCard = findViewById(R.id.card_digital_key);
-        if (legacyDigitalKeyCard != null) legacyDigitalKeyCard.setVisibility(View.GONE);
         llQuickActionsRow = findViewById(R.id.ll_quick_actions_row);
         emotorReadyCard = findViewById(R.id.card_emotor_ready);
         tvEmotorState = findViewById(R.id.tv_emotor_state);
@@ -635,30 +660,40 @@ public final class MainActivity extends Activity {
     }
 
     public void selectTab(int index) {
-        if (index < 0 || index >= tabButtons.length) return;
+        if (index == TAB_DIRECTIONS) {
+            index = TAB_LOCATION;
+        }
+        if (index < 0 || index >= tabPages.length) return;
         selectedTabIndex = index;
 
-        for (int i = 0; i < tabButtons.length; i++) {
-            boolean isActive = (i == index);
-            if (tabButtons[i] != null) {
-                tabButtons[i].setBackgroundResource(isActive ? R.drawable.tab_selected_bg : R.drawable.tab_unselected_bg);
-                tabButtons[i].setTextColor(getColor(isActive ? R.color.accent_togg : R.color.text_secondary));
-                tabButtons[i].setTypeface(null, isActive ? Typeface.BOLD : Typeface.NORMAL);
+        int activeNavTab = (index == TAB_CLIMATE) ? TAB_CLIMATE
+                : (index == TAB_DRIVE) ? TAB_DRIVE
+                : (index == TAB_LOCATION) ? TAB_LOCATION
+                : TAB_HOME;
+
+        int[] visibleTabs = {TAB_HOME, TAB_CLIMATE, TAB_DRIVE, TAB_LOCATION};
+        for (int t : visibleTabs) {
+            boolean isActive = (t == activeNavTab);
+            if (tabButtons[t] != null) {
+                tabButtons[t].setBackgroundResource(isActive ? R.drawable.tab_selected_bg : android.R.color.transparent);
+                tabButtons[t].setTextColor(getColor(isActive ? R.color.accent_togg : R.color.text_secondary));
+                tabButtons[t].setTypeface(null, isActive ? Typeface.BOLD : Typeface.NORMAL);
+            }
+        }
+
+        for (int i = 0; i < tabPages.length; i++) {
+            if (i == TAB_DIRECTIONS) {
+                // page_directions is nested inside page_location and stays visible with Harita.
+                if (tabPages[i] != null) tabPages[i].setVisibility(View.VISIBLE);
+                continue;
             }
             if (tabPages[i] != null) {
-                tabPages[i].setVisibility(isActive ? View.VISIBLE : View.GONE);
+                tabPages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
             }
         }
 
         if (scrollRoot != null) {
             scrollRoot.smoothScrollTo(0, 0);
-        }
-
-        if (tabScrollView != null && tabButtons[index] != null) {
-            tabScrollView.post(() -> {
-                int scrollX = tabButtons[index].getLeft() - dpToPx(24);
-                tabScrollView.smoothScrollTo(Math.max(0, scrollX), 0);
-            });
         }
     }
 
@@ -779,20 +814,23 @@ public final class MainActivity extends Activity {
         boolean connected = bleManager != null && bleManager.isConnected();
         boolean authorized = bleManager != null && bleManager.isCommandReady();
         boolean ready = isReadyToDriveNow();
+        if (emotorReadyCard != null) {
+            emotorReadyCard.setVisibility(connected ? View.VISIBLE : View.GONE);
+        }
         int color;
         String state;
         if (!connected) {
             color = getColor(R.color.text_muted);
-            state = "Bluetooth Bağlı Değil";
+            state = "Bağlı Değil";
         } else if (!authorized) {
             color = getColor(R.color.status_amber);
-            state = "Smart Access yetkilendirmesi gerekli";
+            state = "Anahtar onayı gerekli";
         } else if (!ready) {
             color = getColor(R.color.text_secondary);
-            state = "READY doğrulanmadı";
+            state = "Sürüşe hazır değil";
         } else {
             color = getColor(R.color.status_green);
-            state = "Sürüş Modu (READY)";
+            state = "Sürüşe Hazır";
         }
         if (tvEmotorState != null) {
             tvEmotorState.setText(state);
@@ -1024,35 +1062,33 @@ public final class MainActivity extends Activity {
         int color = R.color.status_amber;
         switch (bleManager.getAccessState()) {
             case READY:
-                status = bleManager.isDemoConnected() ? "Demo Smart Access hazır" : "Smart Access oturumu hazır";
+                status = bleManager.isDemoConnected() ? "Yakınlık Anahtarı · Demo" : "Yakınlık Anahtarı · Hazır";
                 color = R.color.status_green;
                 break;
             case TRANSPORT_READY:
-                status = "Bluetooth bağlı · Yetkilendirme gerekli";
+                status = "Yakınlık Anahtarı · Onayla";
                 break;
             case PREPARING_KEY:
-                status = "Smart Access anahtarı hazırlanıyor...";
-                break;
             case FETCHING_CERTIFICATE:
-                status = "Dijital anahtar hazırlanıyor...";
+                status = "Anahtar hazırlanıyor...";
                 break;
             case AUTHENTICATING:
-                status = "Smart Access oturumu yetkilendiriliyor...";
+                status = "Doğrulanıyor...";
                 break;
             case COMMAND_PENDING:
-                status = "Komut gönderildi · Araç sonucu bekleniyor...";
+                status = "Araç yanıtı bekleniyor...";
                 break;
             case ERROR:
-                status = "Dijital anahtar yetkilendirilemedi. Kurulumu kontrol edin.";
+                status = "Anahtar hatası · Kurulum";
                 color = R.color.status_red;
                 break;
             default:
                 if (bleManager.getConnectionState() == VehicleBleManager.ConnectionState.CONNECTING) {
-                    status = "BLE Smart Access servisi aranıyor...";
+                    status = "Bağlanıyor...";
                 } else if (bleManager.getConnectionState() == VehicleBleManager.ConnectionState.SCANNING) {
-                    status = "Smart Access BLE cihazları taranıyor...";
+                    status = "Araç aranıyor...";
                 } else {
-                    status = "Smart Access BLE bağlı değil · Dokun ve kur";
+                    status = "Yakınlık Anahtarı · Bağlan";
                     color = R.color.text_secondary;
                 }
                 break;
@@ -1198,17 +1234,20 @@ public final class MainActivity extends Activity {
     }
 
     private void adjustTargetTemperature(double delta) {
+        setTargetTemperature(ClimateControlStatus.stepTemperature(currentTargetTemp, delta));
+    }
+
+    private void setTargetTemperature(double celsius) {
         if (climateCommandPending) return;
-        currentTargetTemp = ClimateControlStatus.stepTemperature(currentTargetTemp, delta);
+        currentTargetTemp = ClimateControlStatus.clampTemperature(celsius);
         storage.setClimateTargetTemp(currentTargetTemp);
         if (tvTargetHvac != null) tvTargetHvac.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
         if (tvControlTargetTemp != null) tvControlTargetTemp.setText(String.format(Locale.US, "%.1f°C", currentTargetTemp));
+        if (isClimateActive) {
+            climateStatusDetail = String.format(Locale.US, "Yeni hedef: %.1f°C", currentTargetTemp);
+        }
         updateClimateUi();
         renderHomeCards();
-        if (isClimateActive) {
-            climateStatusDetail = String.format(Locale.US, "Yeni hedef: %.1f°C (Uygulamak için butona dokunun)", currentTargetTemp);
-            updateClimateUi();
-        }
     }
 
     private void toggleClimate() {
@@ -1384,6 +1423,9 @@ public final class MainActivity extends Activity {
             btnDefrost.setAlpha(0.6f);
             btnDefrost.setTextColor(getColor(R.color.text_muted));
         }
+        if (climateDialView != null) {
+            climateDialView.setState(currentTargetTemp, isClimateActive, !climateCommandPending);
+        }
         if (btnTempMinus != null) {
             btnTempMinus.setEnabled(!climateCommandPending && currentTargetTemp > ClimateControlStatus.MIN_TEMP_C + 0.01);
         }
@@ -1470,27 +1512,28 @@ public final class MainActivity extends Activity {
         storage.saveActiveTelemetry(t);
         ToggAppWidgetProvider.updateAllWidgets(this);
 
-        // Vehicle Header with VIN and Last Sync Timestamp
+        // Vehicle Header with single clean timestamp
         tvVehicleTitle.setText(storage.getVehicleName());
         tvVehiclePlate.setText(t.plate != null && !t.plate.isEmpty() ? t.plate : getString(R.string.plate_placeholder));
         if (tvVehicleVin != null) {
-            long vehicleSync = t.timestampMillis;
+            long vehicleSync = t.timestampMillis > 0 ? t.timestampMillis : storage.getLastRefresh();
             String syncLabel = vehicleSync > 0 ? formatTrumoreSyncTime(vehicleSync) : "--:--";
-            tvVehicleVin.setText("Akıllı Cihaz ile son senkronizasyon: " + syncLabel);
+            tvVehicleVin.setText("Son güncelleme: " + syncLabel);
         }
-        if (tvAppRefreshTime != null) {
-            long appRefresh = storage.getLastRefresh();
-            tvAppRefreshTime.setText("Son Yenileme: " + (appRefresh > 0 ? formatSyncTime(appRefresh) : "--:--"));
-        }
-        tvSyncStatus.setText(isDemo ? getString(R.string.status_demo) : getString(R.string.status_live));
+        tvSyncStatus.setText(isDemo ? "Demo" : "Canlı");
         updateEmotorCard();
 
         // 1. Batarya & Şarj
+        String chargeStatusText = com.togg.companion.core.ChargingInfo.statusText(t.isCharging, t.chargePowerKw);
         tvBatterySoc.setText(t.batterySocPercent + "%");
         tvRangeKm.setText(t.estimatedRangeKm + " km");
-        tvChargingStatus.setText(com.togg.companion.core.ChargingInfo.statusText(t.isCharging, t.chargePowerKw));
+        tvChargingStatus.setText(chargeStatusText);
+        if (batteryDetailGauge != null) {
+            batteryDetailGauge.setBatteryState(t.batterySocPercent, t.estimatedRangeKm,
+                    t.isCharging, t.isCharging ? chargeStatusText : (t.chargeMode != null ? t.chargeMode : ""));
+        }
         if (tvChargeMode != null) {
-            tvChargeMode.setText(t.chargeMode != null ? t.chargeMode : "Bilgi yok");
+            tvChargeMode.setText(t.chargeMode != null ? t.chargeMode : "—");
         }
         if (tvChargePower != null) {
             ((View) tvChargePower.getParent()).setVisibility(t.isCharging
@@ -1507,14 +1550,13 @@ public final class MainActivity extends Activity {
         if (tvBatteryDiagnostics != null) {
             List<String> battInfo = new ArrayList<>();
             if (Double.isFinite(t.batteryTempCelsius)) {
-                battInfo.add(String.format(Locale.US, "Batarya Sıcaklığı: %.1f°C", t.batteryTempCelsius));
+                battInfo.add(String.format(Locale.US, "Sıcaklık: %.1f°C", t.batteryTempCelsius));
             }
             if (t.batteryCycleCount >= 0) {
-                battInfo.add("Şarj Çevrimi: " + t.batteryCycleCount);
+                battInfo.add("Çevrim: " + t.batteryCycleCount);
             }
-            tvBatteryDiagnostics.setText(battInfo.isEmpty()
-                    ? "Batarya sıcaklığı / çevrim sayısı: Bulut yanıtında bildirilmedi"
-                    : String.join("  •  ", battInfo));
+            tvBatteryDiagnostics.setVisibility(battInfo.isEmpty() ? View.GONE : View.VISIBLE);
+            tvBatteryDiagnostics.setText(String.join("  ·  ", battInfo));
         }
 
         // 2. 12V Akü & Sistem
@@ -1530,16 +1572,19 @@ public final class MainActivity extends Activity {
         }
         if (tv12vVolts != null) {
             tv12vVolts.setText(Double.isFinite(t.lowVoltage12vVolts)
-                    ? String.format(Locale.US, "Voltaj: %.1f V", t.lowVoltage12vVolts) : "Voltaj: —");
+                    ? String.format(Locale.US, "%.1f V", t.lowVoltage12vVolts) : "—");
         }
 
         // 3. Lastikler & TPMS (PSI olarak gösterim)
+        if (tiresDetailVisual != null) {
+            tiresDetailVisual.setTelemetry(t);
+        }
         tvTpFL.setText(formatWheelPressureAndTemp(t.getTirePressurePsiFL(), t.tireTempFL));
         tvTpFR.setText(formatWheelPressureAndTemp(t.getTirePressurePsiFR(), t.tireTempFR));
         tvTpRL.setText(formatWheelPressureAndTemp(t.getTirePressurePsiRL(), t.tireTempRL));
         tvTpRR.setText(formatWheelPressureAndTemp(t.getTirePressurePsiRR(), t.tireTempRR));
         if (tvTpmsSensorStatus != null) {
-            tvTpmsSensorStatus.setText(t.tpmsSensorOk ? getString(R.string.tpms_sensor_ok) : "⚠︎ TPMS Sensör Hatası Algılandı");
+            tvTpmsSensorStatus.setText(t.tpmsSensorOk ? "Sensörler Normal" : "TPMS Uyarısı");
             tvTpmsSensorStatus.setTextColor(getColor(t.tpmsSensorOk ? R.color.status_green : R.color.status_red));
         }
 
@@ -1573,14 +1618,15 @@ public final class MainActivity extends Activity {
         }
         updateTripStatsUi();
 
-        // 7. Konum & Park
+        // 7. Konum & Park (Harita tab)
         resolveParkAddress(t.latitude, t.longitude);
         updateParkDuration(t.timestampMillis);
+        renderLocationMapInTab(t);
 
         // 0. Ana Sayfa Kartları (Custom Order)
         renderHomeCards();
 
-        // 5. Dijital Anahtar Kartı (Page 5)
+        // 5. Dijital Anahtar Kartı
         renderDigitalKeyCard();
 
         // Sync to Samsung Galaxy Watch (Wear OS)
@@ -1850,19 +1896,19 @@ public final class MainActivity extends Activity {
         selectedTripType = type;
         if (btnTripCurrent != null) {
             boolean active = (type == 0);
-            btnTripCurrent.setBackgroundResource(active ? R.drawable.tab_selected_bg : R.drawable.tab_unselected_bg);
+            btnTripCurrent.setBackgroundResource(active ? R.drawable.tab_selected_bg : android.R.color.transparent);
             btnTripCurrent.setTextColor(getColor(active ? R.color.accent_togg : R.color.text_secondary));
             btnTripCurrent.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
         }
         if (btnTripCharge != null) {
             boolean active = (type == 1);
-            btnTripCharge.setBackgroundResource(active ? R.drawable.tab_selected_bg : R.drawable.tab_unselected_bg);
+            btnTripCharge.setBackgroundResource(active ? R.drawable.tab_selected_bg : android.R.color.transparent);
             btnTripCharge.setTextColor(getColor(active ? R.color.accent_togg : R.color.text_secondary));
             btnTripCharge.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
         }
         if (btnTripMy != null) {
             boolean active = (type == 2);
-            btnTripMy.setBackgroundResource(active ? R.drawable.tab_selected_bg : R.drawable.tab_unselected_bg);
+            btnTripMy.setBackgroundResource(active ? R.drawable.tab_selected_bg : android.R.color.transparent);
             btnTripMy.setTextColor(getColor(active ? R.color.accent_togg : R.color.text_secondary));
             btnTripMy.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
         }
@@ -1904,7 +1950,7 @@ public final class MainActivity extends Activity {
     }
 
     private String formatDriveMode(String rawMode) {
-        return "Sürüş Modu: " + com.togg.companion.core.DriveMode.label(rawMode);
+        return "Mod: " + com.togg.companion.core.DriveMode.label(rawMode);
     }
 
     private void showDriveModeSelector() {
@@ -1918,11 +1964,11 @@ public final class MainActivity extends Activity {
     private void resolveParkAddress(double lat, double lon) {
         if (tvGpsCoords != null) {
             tvGpsCoords.setText(hasUsableCoordinates(lat, lon)
-                    ? String.format(Locale.US, "GPS: %.6f, %.6f", lat, lon)
-                    : "GPS konumu mevcut değil");
+                    ? String.format(Locale.US, "%.5f, %.5f", lat, lon)
+                    : "");
         }
         if (!hasUsableCoordinates(lat, lon)) {
-            if (tvParkAddress != null) tvParkAddress.setText("Aracın konumu mevcut değil");
+            if (tvParkAddress != null) tvParkAddress.setText("Konum mevcut değil");
             return;
         }
         new Thread(() -> {
@@ -1969,7 +2015,7 @@ public final class MainActivity extends Activity {
             } catch (Exception ignored) {}
             runOnUiThread(() -> {
                 if (tvParkAddress != null) {
-                    tvParkAddress.setText(String.format(Locale.US, "Konum: %.4f, %.4f", lat, lon));
+                    tvParkAddress.setText(String.format(Locale.US, "%.4f, %.4f", lat, lon));
                 }
             });
         }).start();
@@ -1977,18 +2023,88 @@ public final class MainActivity extends Activity {
 
     private void updateParkDuration(long timestampMillis) {
         if (tvParkDuration == null) return;
-        long elapsed = System.currentTimeMillis() - timestampMillis;
-        if (elapsed < 0) elapsed = 0;
+        if (timestampMillis <= 0) {
+            tvParkDuration.setText("");
+            return;
+        }
+        long elapsed = Math.max(0L, System.currentTimeMillis() - timestampMillis);
         long minutes = elapsed / (1000 * 60);
         if (minutes < 1) {
-            tvParkDuration.setText("Park Süresi: Canlı (Az önce güncellendi)");
+            tvParkDuration.setText("Az önce güncellendi");
         } else if (minutes < 60) {
-            tvParkDuration.setText(String.format(Locale.getDefault(), "Park Süresi: %d dakika önce güncellendi", minutes));
+            tvParkDuration.setText(String.format(Locale.getDefault(), "%d dk önce", minutes));
         } else {
             long h = minutes / 60;
             long m = minutes % 60;
-            tvParkDuration.setText(String.format(Locale.getDefault(), "Park Süresi: %d saat %d dakika", h, m));
+            tvParkDuration.setText(String.format(Locale.getDefault(), "%d sa %d dk", h, m));
         }
+    }
+
+    private void renderLocationMapInTab(VehicleTelemetry t) {
+        if (locationMapContainer == null || t == null) return;
+        double lat = hasUsableCoordinates(t.latitude, t.longitude) ? t.latitude : storage.getLastLat();
+        double lon = hasUsableCoordinates(t.latitude, t.longitude) ? t.longitude : storage.getLastLon();
+        String key = hasUsableCoordinates(lat, lon)
+                ? String.format(Locale.US, "%.4f,%.4f", lat, lon) : "none";
+        if (key.equals(locationMapContainer.getTag()) && locationMapContainer.getChildCount() > 0) {
+            return;
+        }
+        locationMapContainer.setTag(key);
+        locationMapContainer.removeAllViews();
+        if (!hasUsableCoordinates(lat, lon)) {
+            TextView empty = new TextView(this);
+            empty.setText("Araç konumu henüz alınmadı");
+            empty.setTextColor(getColor(R.color.text_muted));
+            empty.setGravity(Gravity.CENTER);
+            empty.setBackgroundResource(R.drawable.tile_bg);
+            locationMapContainer.addView(empty, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dpToPx(140)));
+            return;
+        }
+        WebView mapWebView = new WebView(this);
+        mapWebView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dpToPx(220)));
+        mapWebView.setBackgroundResource(R.drawable.bg_map_frame);
+        mapWebView.setClipToOutline(true);
+        android.graphics.ColorMatrix mapColors = new android.graphics.ColorMatrix();
+        mapColors.setSaturation(0f);
+        android.graphics.Paint mapPaint = new android.graphics.Paint();
+        mapPaint.setColorFilter(new android.graphics.ColorMatrixColorFilter(mapColors));
+        mapWebView.setLayerType(View.LAYER_TYPE_HARDWARE, mapPaint);
+
+        WebSettings ws = mapWebView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setLoadsImagesAutomatically(true);
+        mapWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request != null && request.getUrl() != null) {
+                    String u = request.getUrl().toString();
+                    if (!u.contains("output=embed") && !u.startsWith("data:")) {
+                        try { startActivity(new Intent(Intent.ACTION_VIEW, request.getUrl())); return true; }
+                        catch (Exception ignored) { }
+                    }
+                }
+                return false;
+            }
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                scheduleMapSnapshotCapture(mapWebView, lat, lon);
+            }
+        });
+        mapWebView.setOnTouchListener((v, event) -> {
+            v.getParent().requestDisallowInterceptTouchEvent(true);
+            return false;
+        });
+        String mapHtml = "<!DOCTYPE html><html><head>"
+                + "<meta name='viewport' content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'>"
+                + "<style>*{margin:0;padding:0;box-sizing:border-box}html,body{width:100%;height:100%;overflow:hidden;background:#0F1724}"
+                + "iframe{width:100%;height:100%;border:none;border-radius:12px;display:block}</style></head>"
+                + "<body><iframe src='https://maps.google.com/maps?q=" + lat + "," + lon + "&amp;hl=tr&amp;z=16&amp;output=embed' allowfullscreen></iframe></body></html>";
+        mapWebView.loadDataWithBaseURL("https://maps.google.com", mapHtml, "text/html", "UTF-8", null);
+        locationMapContainer.addView(mapWebView);
+        mapWebView.postDelayed(() -> scheduleMapSnapshotCapture(mapWebView, lat, lon), 2800);
     }
 
     // ==========================================
@@ -2017,27 +2133,139 @@ public final class MainActivity extends Activity {
             homeCardsContainer.addView(alertBanner);
         }
 
-        android.content.res.Configuration config = getResources().getConfiguration();
-        int columns = config.screenWidthDp >= 380 && config.fontScale <= 1.25f ? 2 : 1;
-        for (List<String> keys : com.togg.companion.core.HomeCardLayout.rows(storage.getHomeCardsOrder(), storage.getHomeCardsVisible(), columns)) {
-            if (keys.size() == 1 && com.togg.companion.core.HomeCardLayout.fullWidth(keys.get(0))) {
-                String key = keys.get(0);
-                homeCardsContainer.addView("location".equals(key) ? buildLocationCard(t)
-                        : "odometer".equals(key) ? buildOdometerCard(t) : buildAbrpCard(t));
+        String visible = storage.getHomeCardsVisible();
+        String order = storage.getHomeCardsOrder();
+        Set<String> visibleSet = new HashSet<>();
+        for (String s : visible.split(",")) {
+            String k = s.trim();
+            if (!k.isEmpty()) visibleSet.add(k);
+        }
+
+        // Visual hero battery arc gauge at top of Araç screen
+        if (visibleSet.contains(CARD_BATTERY)) {
+            homeCardsContainer.addView(buildVisualBatteryHeroCard(t));
+        }
+
+        // Visual top-down car silhouette + 4 tire PSI pills + lock/door/window state
+        if (visibleSet.contains(CARD_TIRES)) {
+            homeCardsContainer.addView(buildVisualCarCard(t));
+        }
+
+        // Remaining cards in clean 2-column grid (skipping duplicates & noisy location WebView on Home)
+        List<String> gridKeys = new ArrayList<>();
+        for (String s : order.split(",")) {
+            String k = s.trim();
+            if (k.isEmpty() || CARD_BATTERY.equals(k) || CARD_TIRES.equals(k)
+                    || CARD_CONTROLS.equals(k) || "abrp".equals(k) || "location".equals(k)) {
                 continue;
             }
-            LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setLayoutParams(new LinearLayout.LayoutParams(-1, -2)); row.setWeightSum(columns);
-            for (int i = 0; i < keys.size(); i++) {
-                View card = buildHomeCard(keys.get(i), t); if (card == null) continue;
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
+            if (visibleSet.contains(k) && !gridKeys.contains(k)) {
+                gridKeys.add(k);
+            }
+        }
+
+        android.content.res.Configuration config = getResources().getConfiguration();
+        int columns = config.screenWidthDp >= 360 && config.fontScale <= 1.25f ? 2 : 1;
+        for (int i = 0; i < gridKeys.size(); i += columns) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+            int end = Math.min(gridKeys.size(), i + columns);
+            for (int j = i; j < end; j++) {
+                String key = gridKeys.get(j);
+                View card = "odometer".equals(key) ? buildOdometerCompactCard(t) : buildHomeCard(key, t);
+                if (card == null) continue;
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 params.bottomMargin = dpToPx(12);
-                if (i > 0) params.setMarginStart(dpToPx(6));
-                if (i < keys.size() - 1) params.setMarginEnd(dpToPx(6));
+                if (j > i) params.setMarginStart(dpToPx(6));
+                if (j < end - 1) params.setMarginEnd(dpToPx(6));
                 row.addView(card, params);
             }
             homeCardsContainer.addView(row);
         }
+    }
+
+    private View buildVisualBatteryHeroCard(VehicleTelemetry t) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackgroundResource(R.drawable.card_bg_mint);
+        card.setPadding(dpToPx(16), dpToPx(10), dpToPx(16), dpToPx(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dpToPx(12);
+        card.setLayoutParams(lp);
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> selectTab(TAB_BATTERY));
+
+        BatteryArcGaugeView gauge = new BatteryArcGaugeView(this);
+        String chargeText = t.isCharging
+                ? com.togg.companion.core.ChargingInfo.statusText(true, t.chargePowerKw)
+                : (t.chargeMode != null && !t.chargeMode.isEmpty() ? t.chargeMode : "");
+        gauge.setBatteryState(t.batterySocPercent, t.estimatedRangeKm, t.isCharging, chargeText);
+        card.addView(gauge, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return card;
+    }
+
+    private View buildVisualCarCard(VehicleTelemetry t) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackgroundResource(R.drawable.card_bg);
+        card.setPadding(dpToPx(12), dpToPx(12), dpToPx(12), dpToPx(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dpToPx(12);
+        card.setLayoutParams(lp);
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> selectTab(
+                (t.isAnyWindowOpen() || t.doorOpenFL || t.doorOpenFR || t.doorOpenRL || t.doorOpenRR || t.trunkOpen)
+                        ? TAB_SECURITY : TAB_TIRES));
+
+        VehicleStatusVisualView visual = new VehicleStatusVisualView(this);
+        visual.setTelemetry(t);
+        card.addView(visual, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView tapHint = new TextView(this);
+        tapHint.setText("Lastik ve kapı detayları");
+        tapHint.setTextColor(getColor(R.color.text_muted));
+        tapHint.setTextSize(11f);
+        tapHint.setGravity(Gravity.CENTER);
+        card.addView(tapHint);
+        return card;
+    }
+
+    private View buildOdometerCompactCard(VehicleTelemetry t) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        card.setBackgroundResource(R.drawable.card_bg);
+        card.setPadding(dpToPx(14), dpToPx(16), dpToPx(14), dpToPx(16));
+        card.setMinimumHeight(dpToPx(118));
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> selectTab(TAB_DRIVE));
+
+        TextView caption = new TextView(this);
+        caption.setText("KİLOMETRE");
+        caption.setTextColor(getColor(R.color.text_secondary));
+        caption.setTextSize(11f);
+        caption.setLetterSpacing(0.10f);
+        card.addView(caption);
+
+        TextView value = new TextView(this);
+        value.setText(formatVehicleOdometer(t));
+        value.setTextColor(getColor(R.color.text_primary));
+        value.setTextSize(22f);
+        value.setTypeface(null, Typeface.BOLD);
+        value.setPadding(0, dpToPx(6), 0, 0);
+        card.addView(value);
+        return card;
     }
 
     private String formatVehicleOdometer(VehicleTelemetry telemetry) {
@@ -2050,14 +2278,10 @@ public final class MainActivity extends Activity {
         card.setPadding(dpToPx(18), dpToPx(16), dpToPx(18), dpToPx(16));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = dpToPx(12); card.setLayoutParams(params);
         TextView title = new TextView(this); title.setText(R.string.total_odometer);
-        title.setTextSize(14); title.setTextColor(getColor(R.color.accent_togg)); card.addView(title);
+        title.setTextSize(12); title.setTextColor(getColor(R.color.text_muted)); card.addView(title);
         String reading = formatVehicleOdometer(telemetry);
         TextView value = new TextView(this); value.setText(reading); value.setTextSize(28);
         value.setTextColor(getColor(R.color.text_primary)); value.setTypeface(null, Typeface.BOLD); card.addView(value);
-        TextView time = new TextView(this); time.setTextSize(12); time.setTextColor(getColor(R.color.text_secondary));
-        time.setText("—".equals(reading) ? "Araç kilometre bilgisi henüz alınamadı."
-                : telemetry.timestampMillis > 0 ? "Son araç verisi: " + formatTrumoreSyncTime(telemetry.timestampMillis) : "Son alınan araç kilometresi");
-        card.addView(time);
         return card;
     }
 
@@ -2069,22 +2293,15 @@ public final class MainActivity extends Activity {
     private void updateAbrpHomeStatus() {
         if (abrpHomeStatus == null) return;
         boolean active = storage.isAbrpEnabled() && AbrpSyncService.isRunning();
-        abrpHomeStatus.setText("Veri aktarımı: " + (active ? "Aktif" : "Deaktif")
-                + "\nSon gönderim: " + (storage.getAbrpLastSync() > 0
-                ? new SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(new Date(storage.getAbrpLastSync())) : "Henüz gönderilmedi"));
+        abrpHomeStatus.setText("ABRP: " + (active ? "Aktif" : "Kapalı"));
     }
     private View buildAbrpCard(VehicleTelemetry t) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundResource(R.drawable.card_bg);
-        card.setPadding(dpToPx(16), dpToPx(16), dpToPx(16), dpToPx(16));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dpToPx(14); card.setLayoutParams(params);
+        card.setPadding(dpToPx(16), dpToPx(14), dpToPx(16), dpToPx(14));
         card.setClickable(true); card.setFocusable(true);
         card.setOnClickListener(v -> showAbrpSettingsDialog());
-        TextView title = new TextView(this); title.setText("ABRP Senkronizasyonu");
-        title.setTextColor(getColor(R.color.accent_togg)); title.setTextSize(14);
-        title.setTypeface(null, Typeface.BOLD); card.addView(title);
         abrpHomeStatus = new TextView(this);
         abrpHomeStatus.setTextColor(getColor(R.color.text_secondary)); abrpHomeStatus.setTextSize(13);
         card.addView(abrpHomeStatus); updateAbrpHomeStatus();
@@ -2945,6 +3162,15 @@ public final class MainActivity extends Activity {
                 dialogInstance.dismiss(); startActivity(new Intent(this, TripHistoryActivity.class));
             });
         }
+        View openTrumoreBtn = dialogView.findViewById(R.id.btn_settings_open_trumore);
+        if (openTrumoreBtn != null) {
+            openTrumoreBtn.setOnClickListener(v -> {
+                dialogInstance.dismiss();
+                if (!TrumoreBridge.openSmartDevice(this)) {
+                    Toast.makeText(this, "Trumore uygulaması bulunamadı", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         if (abrpShortcut != null) abrpShortcut.setOnClickListener(v -> { dialogInstance.dismiss(); showAbrpSettingsDialog(); });
         if (customizeCards != null) customizeCards.setOnClickListener(v -> { dialogInstance.dismiss(); showCustomizeHomeDialog(); });
         if (customizeQuickActions != null) customizeQuickActions.setOnClickListener(v -> { dialogInstance.dismiss(); showQuickActionsEditorDialog(); });
@@ -3101,53 +3327,54 @@ public final class MainActivity extends Activity {
     private void updateSecurityTelemetryUi(VehicleTelemetry t, boolean isDemo) {
         if (t == null) return;
         boolean hasBle = t.hasBleWindowTelemetry || (bleManager != null && bleManager.getSmartAccessStatus() != null);
-        if (tvSecFrontDoors != null) {
-            if (hasBle || isDemo) {
-                tvSecFrontDoors.setText("• Sol Ön / Sağ Ön Kapı: "
-                        + (t.doorOpenFL ? "AÇIK" : "Kapalı") + " / " + (t.doorOpenFR ? "AÇIK" : "Kapalı"));
-                tvSecFrontDoors.setTextColor(getColor((t.doorOpenFL || t.doorOpenFR) ? R.color.status_amber : R.color.text_primary));
-            } else {
-                tvSecFrontDoors.setText("• Sol Ön / Sağ Ön Kapı: BLE bağlı değil (Bulut kapı sensörü sağlamıyor)");
+        if (!hasBle && !isDemo) {
+            if (tvSecFrontDoors != null) {
+                tvSecFrontDoors.setVisibility(View.VISIBLE);
+                tvSecFrontDoors.setText("Kapı ve cam detayı yakınlık bağlantısı ile görüntülenir.");
                 tvSecFrontDoors.setTextColor(getColor(R.color.text_secondary));
             }
-        }
-        if (tvSecRearDoors != null) {
-            if (hasBle || isDemo) {
-                tvSecRearDoors.setText("• Sol Arka / Sağ Arka Kapı: "
-                        + (t.doorOpenRL ? "AÇIK" : "Kapalı") + " / " + (t.doorOpenRR ? "AÇIK" : "Kapalı"));
+            if (tvSecRearDoors != null) tvSecRearDoors.setVisibility(View.GONE);
+            if (tvSecApertures != null) tvSecApertures.setVisibility(View.GONE);
+            if (tvSecWindows != null) tvSecWindows.setVisibility(View.GONE);
+            if (tvSecBleCapabilities != null) tvSecBleCapabilities.setVisibility(View.GONE);
+        } else {
+            if (tvSecFrontDoors != null) {
+                tvSecFrontDoors.setVisibility(View.VISIBLE);
+                tvSecFrontDoors.setText("Ön Kapılar: "
+                        + (t.doorOpenFL ? "Açık" : "Kapalı") + " / " + (t.doorOpenFR ? "Açık" : "Kapalı"));
+                tvSecFrontDoors.setTextColor(getColor((t.doorOpenFL || t.doorOpenFR) ? R.color.status_amber : R.color.text_primary));
+            }
+            if (tvSecRearDoors != null) {
+                tvSecRearDoors.setVisibility(View.VISIBLE);
+                tvSecRearDoors.setText("Arka Kapılar: "
+                        + (t.doorOpenRL ? "Açık" : "Kapalı") + " / " + (t.doorOpenRR ? "Açık" : "Kapalı"));
                 tvSecRearDoors.setTextColor(getColor((t.doorOpenRL || t.doorOpenRR) ? R.color.status_amber : R.color.text_primary));
-            } else {
-                tvSecRearDoors.setText("• Sol Arka / Sağ Arka Kapı: BLE bağlı değil (Bulut kapı sensörü sağlamıyor)");
-                tvSecRearDoors.setTextColor(getColor(R.color.text_secondary));
             }
-        }
-        if (tvSecApertures != null) {
-            if (hasBle || isDemo) {
-                tvSecApertures.setText("• Bagaj Kapağı: " + (t.trunkOpen ? "AÇIK" : "Kapalı"));
+            if (tvSecApertures != null) {
+                tvSecApertures.setVisibility(View.VISIBLE);
+                tvSecApertures.setText("Bagaj: " + (t.trunkOpen ? "Açık" : "Kapalı"));
                 tvSecApertures.setTextColor(getColor(t.trunkOpen ? R.color.status_amber : R.color.text_primary));
-            } else {
-                tvSecApertures.setText("• Bagaj Kapağı: BLE bağlı değil");
-                tvSecApertures.setTextColor(getColor(R.color.text_secondary));
             }
-        }
-        if (tvSecWindows != null) {
-            tvSecWindows.setText("• Camlar: " + t.getOpenWindowsSummary());
-            int winColor = t.isAnyWindowOpen() ? R.color.status_amber
-                    : t.hasBleWindowTelemetry ? R.color.status_green : R.color.text_secondary;
-            tvSecWindows.setTextColor(getColor(winColor));
-        }
-        if (tvSecBleCapabilities != null) {
-            if (t.hasBleWindowTelemetry) {
-                String range = t.bleInRange ? "Menzilde" : "Menzil Dışı";
-                String power = t.blePowerState.isEmpty() ? "—" : t.blePowerState;
-                String gates = "Başlatma: " + (t.bleCanStart ? "Hazır" : "Yok")
-                        + " · Bagaj Menzili: " + (t.bleCanTrunkOpen ? "Uygun" : "Dışında")
-                        + " · Cam Kontrol Menzili: " + (t.bleCanWindowControl ? "Uygun" : "Dışında");
-                tvSecBleCapabilities.setText("• BLE Durumu: " + range + " · Güç: " + power + "\n  " + gates);
-                tvSecBleCapabilities.setTextColor(getColor(R.color.text_primary));
-            } else {
-                tvSecBleCapabilities.setText("• BLE Durumu: Cam, tekil kapı ve yakınlık verileri için araç yakınında Smart Access BLE bağlayın.");
-                tvSecBleCapabilities.setTextColor(getColor(R.color.text_secondary));
+            if (tvSecWindows != null) {
+                tvSecWindows.setVisibility(View.VISIBLE);
+                tvSecWindows.setText("Camlar: " + t.getOpenWindowsSummary());
+                int winColor = t.isAnyWindowOpen() ? R.color.status_amber
+                        : t.hasBleWindowTelemetry ? R.color.status_green : R.color.text_secondary;
+                tvSecWindows.setTextColor(getColor(winColor));
+            }
+            if (tvSecBleCapabilities != null) {
+                if (t.hasBleWindowTelemetry) {
+                    tvSecBleCapabilities.setVisibility(View.VISIBLE);
+                    String range = t.bleInRange ? "Menzilde" : "Menzil Dışı";
+                    String power = t.blePowerState.isEmpty() ? "—" : t.blePowerState;
+                    String gates = "Başlatma: " + (t.bleCanStart ? "Hazır" : "Yok")
+                            + " · Bagaj: " + (t.bleCanTrunkOpen ? "Uygun" : "Dışında")
+                            + " · Cam: " + (t.bleCanWindowControl ? "Uygun" : "Dışında");
+                    tvSecBleCapabilities.setText("Yakınlık: " + range + " · Güç: " + power + "\n" + gates);
+                    tvSecBleCapabilities.setTextColor(getColor(R.color.text_primary));
+                } else {
+                    tvSecBleCapabilities.setVisibility(View.GONE);
+                }
             }
         }
         if (tvSecVehicleWarnings != null) {
@@ -3161,12 +3388,20 @@ public final class MainActivity extends Activity {
             if (!t.vehicleModel.isEmpty()) meta.add(t.vehicleModel);
             if (!t.vehicleYear.isEmpty()) meta.add(t.vehicleYear);
             if (!t.vehicleColor.isEmpty()) meta.add(t.vehicleColor);
-            if (!t.firmwareVersion.isEmpty()) meta.add("Yazılım: " + t.firmwareVersion);
+            if (!t.firmwareVersion.isEmpty()) meta.add("Sürüm: " + t.firmwareVersion);
 
-            String warnText = warnings.isEmpty() ? "Uyarı Yok" : "⚠ " + String.join(", ", warnings);
-            String metaText = meta.isEmpty() ? "" : " · " + String.join(" / ", meta);
-            tvSecVehicleWarnings.setText("• Bulut Uyarı & Sürüm: " + warnText + metaText);
-            tvSecVehicleWarnings.setTextColor(getColor(warnings.isEmpty() ? R.color.text_secondary : R.color.status_red));
+            if (warnings.isEmpty() && meta.isEmpty()) {
+                tvSecVehicleWarnings.setVisibility(View.GONE);
+            } else if (warnings.isEmpty()) {
+                tvSecVehicleWarnings.setVisibility(View.VISIBLE);
+                tvSecVehicleWarnings.setText("Araç uyarısı yok · " + String.join(" / ", meta));
+                tvSecVehicleWarnings.setTextColor(getColor(R.color.text_secondary));
+            } else {
+                tvSecVehicleWarnings.setVisibility(View.VISIBLE);
+                String metaText = meta.isEmpty() ? "" : "\n" + String.join(" / ", meta);
+                tvSecVehicleWarnings.setText("⚠ " + String.join(", ", warnings) + metaText);
+                tvSecVehicleWarnings.setTextColor(getColor(R.color.status_red));
+            }
         }
     }
 

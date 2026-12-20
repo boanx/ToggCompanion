@@ -396,6 +396,7 @@ public final class SecureTokenStorage {
     private static final String KEY_CLIMATE_TARGET_TEMP = "climate_target_temp_c";
     private static final String KEY_TRIP_BACKEND_URL = "trip_efficiency_backend_url";
     private static final String KEY_TRIP_BACKEND_TOKEN = "trip_efficiency_backend_token";
+    public static final String DEFAULT_TRIP_BACKEND_URL = "https://togg-companion-trip-efficiency.ahmetyozyurt.workers.dev";
 
     public static final String DEFAULT_QUICK_ACTIONS = "lock,trunk,climate";
 

@@ -20,7 +20,7 @@ import {
   listStoredTrips,
   runScheduledPollTick,
 } from '../src/polling/polling-engine.ts';
-import { handleFetch } from '../src/index.ts';
+import { handleFetch, handleScheduled } from '../src/index.ts';
 import type { Env } from '../src/types.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -28,6 +28,7 @@ const migrationPaths = [
   join(__dirname, '..', 'migrations', '0001_init.sql'),
   join(__dirname, '..', 'migrations', '0002_live_oauth_session.sql'),
   join(__dirname, '..', 'migrations', '0003_live_vehicle_snapshot.sql'),
+  join(__dirname, '..', 'migrations', '0004_live_vehicle_config.sql'),
 ];
 
 function createMigratedDb(): LocalSqliteD1Database {
@@ -420,6 +421,189 @@ describe('LiveToggCloudTelemetryProvider — Secrets, OAuth Rotation & Read-Only
       (err: unknown) => err instanceof ToggCloudHttpError && err.code === 'TOGG_VIN_PERMISSION_DENIED'
     );
     assert.equal(permOauthCalls, 1, 'VIN permission 401 must not trigger retry refresh loop');
+
+    db.close();
+  });
+
+  it('provisions live vehicle config via POST /api/v1/config, polls from D1 without env secrets, and clears via DELETE /api/v1/config', async () => {
+    const db = createMigratedDb();
+    const realVin = 'NL1T10F0000778899';
+    const token = 'secret-readonly-token-1234';
+    const env: Env = {
+      DB: db,
+      TRIP_API_TOKEN: token,
+      TELEMETRY_PROVIDER: 'live',
+      POLL_TIMEOUT_MS: '5000',
+    };
+
+    // Unauthenticated POST rejected (401)
+    const unauth = await handleFetch(
+      new Request('https://worker.example/api/v1/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vin: realVin, refreshToken: 'r'.repeat(32) }),
+      }),
+      env
+    );
+    assert.equal(unauth.status, 401);
+
+    // Non-GET on /api/v1/trips still rejected (405)
+    const wrongMethod = await handleFetch(
+      new Request('https://worker.example/api/v1/trips', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    assert.equal(wrongMethod.status, 405);
+
+    // Demo VIN rejected (400)
+    const demoVinRes = await handleFetch(
+      new Request('https://worker.example/api/v1/config', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ vin: 'NL1CFB0P800100522', refreshToken: 'r'.repeat(32) }),
+      }),
+      env
+    );
+    assert.equal(demoVinRes.status, 400);
+
+    // Valid config verified against mock Togg OAuth + VehicleInfo before persisting
+    let oauthCalls = 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/openid-connect/token')) {
+        oauthCalls += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: makeFakeJwt(nowSec + 1800),
+            refresh_token: `app-rotated-refresh-${oauthCalls}`,
+            expires_in: 1800,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      assert.ok(url.includes(`/VehicleInfo?vin=${realVin}`));
+      return new Response(
+        JSON.stringify({
+          data: {
+            timestamp: Date.now() - 5_000,
+            telemetry: {
+              vehicleStatus: { vehicleStatusValueEnum: 'LOCKED', vStat: 'NOT_READY' },
+              battery: { batteryStateOfChargeValue: 81 },
+              vehicleRange: { estimatedRange: 412 },
+              batteryPowerStatus: { lowVoltageStateOfChargeValue: 94 },
+              odometerStatus: {
+                odometerStatusContent: {
+                  odometer: { odometerValue: 12345000 },
+                  outsideTemp: { outsideTempValue: 16.0 },
+                  insideTemp: { insideTempValue: 21.0 },
+                },
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    // Seed stale unconfigured row to ensure POST clears it
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO poller_state
+           (id, driving_state, next_poll_at_ms, lease_expires_at_ms, consecutive_failures, last_error_code, updated_at_ms)
+         VALUES ('togg-live-unconfigured', 'UNKNOWN', 0, 0, 0, 'LIVE_SECRETS_MISSING', 1000)`
+      )
+      .run();
+
+    const saveRes = await handleFetch(
+      new Request('https://worker.example/api/v1/config', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          vin: realVin.toLowerCase(),
+          refreshToken: 'initial-app-refresh-token-123456',
+        }),
+      }),
+      env,
+      mockFetch
+    );
+    assert.equal(saveRes.status, 200);
+    const saveJson = (await saveRes.json()) as {
+      ok: boolean;
+      configSource: string;
+      maskedVin: string;
+      latestVehicle: { batterySoc: number; estimatedRangeKm: number } | null;
+    };
+    assert.equal(saveJson.ok, true);
+    assert.equal(saveJson.configSource, 'app');
+    assert.equal(saveJson.maskedVin, 'NL1••••••••••8899');
+    assert.equal(saveJson.latestVehicle?.batterySoc, 81);
+    assert.equal(saveJson.latestVehicle?.estimatedRangeKm, 412);
+    assert.equal(oauthCalls, 1, 'Warm cache from verification must be reused for immediate poll tick');
+
+    // Rotated refresh token saved to live_vehicle_config
+    const storedRow = await db
+      .prepare('SELECT vin, refresh_token FROM live_vehicle_config WHERE id = 1')
+      .first<{ vin: string; refresh_token: string }>();
+    assert.equal(storedRow?.vin, realVin);
+    assert.equal(storedRow?.refresh_token, 'app-rotated-refresh-1');
+
+    // Stale unconfigured poller_state row removed
+    const staleRow = await db
+      .prepare(`SELECT id FROM poller_state WHERE id = 'togg-live-unconfigured'`)
+      .first();
+    assert.equal(staleRow, null);
+
+    // GET /api/v1/status reflects app-configured state without exposing full VIN
+    const statusRes = await handleFetch(
+      new Request('https://worker.example/api/v1/status', {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    assert.equal(statusRes.status, 200);
+    const statusBody = await statusRes.text();
+    assert.ok(!statusBody.includes(realVin), 'Full VIN must never leak in status response');
+    const statusJson = JSON.parse(statusBody) as {
+      liveSecretsConfigured: boolean;
+      configSource: string;
+      maskedVin: string;
+    };
+    assert.equal(statusJson.liveSecretsConfigured, true);
+    assert.equal(statusJson.configSource, 'app');
+    assert.equal(statusJson.maskedVin, 'NL1••••••••••8899');
+
+    // Scheduled poll uses D1 config cleanly when no env secrets are set
+    await handleScheduled({ scheduledTime: Date.now() + 60_000, cron: '* * * * *' }, env);
+
+    // DELETE /api/v1/config clears stored credentials
+    const delRes = await handleFetch(
+      new Request('https://worker.example/api/v1/config', {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    assert.equal(delRes.status, 200);
+
+    const afterStatus = (await (
+      await handleFetch(
+        new Request('https://worker.example/api/v1/status', {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+        env
+      )
+    ).json()) as { liveSecretsConfigured: boolean; configSource: string };
+    assert.equal(afterStatus.liveSecretsConfigured, false);
+    assert.equal(afterStatus.configSource, 'none');
 
     db.close();
   });

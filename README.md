@@ -2,10 +2,13 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 20 Aralık 2026 (v1.3.1)
+## Güncel durum — 20 Aralık 2026 (v1.4.0)
 
-Telefon sürümü **1.3.1** (`versionCode 5`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
+Telefon sürümü **1.4.0** (`versionCode 6`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
 
+- **v1.4.0 Sadeleştirilmiş Görsel Arayüz ve Uygulama İçi Bulut Kurulumu:**
+  - **Uygulama içi Bulut Yolculuk Kurulumu (`TripHistoryActivity` + `POST/DELETE /api/v1/config`):** `0004_live_vehicle_config.sql` D1 tablosu ve kimlik doğrulamalı Worker uç noktaları sayesinde araç bağlantısı doğrudan uygulamadan yapılabilir (önceden doldurulmuş Worker adresi, `TRIP_API_TOKEN`, VIN ve telefonun ana oturumuyla çakışmayan izole `EXTRA_BACKEND_POLLER_ACCOUNT` Togg ID girişi). Sunucu, bilgileri kaydetmeden önce OAuth + `VehicleInfo` ile doğrular ve dönüşümlü `refresh_token` değerlerini güvenle günceller.
+  - **Sadeleştirilmiş 4 sekmeli AMOLED görsel tasarım:** Ana ekran **Araç / İklim / Sürüş / Harita** sekmelerine indirgendi; `BatteryArcGaugeView` (240° SoC/menzil göstergesi), `ClimateDialView` (`16.0–30.0°C` etkileşimli termostat kadranı) ve `VehicleStatusVisualView` (üstten Fastback silüeti, lastik PSI etiketleri ve kapı/bagaj/cam vurguları) eklendi. Detay görünümlerine `"← Araç"` geri düğmeleri eklendi; Ayarlar (`dialog_settings.xml`), `DirectionsPage`, `SmartAccessSetupDialog`, `VehicleRouteDialog`, `OdometerExportActivity` ve yolculuk detay ekranı sade koyu cam tasarıma geçirildi.
 - **v1.3.1 Hata Düzeltmeleri ve Yeni Özellikler:**
   - **Telemetri bütünlüğü & iklim durumu yarışı:** Eksik `lastChargeEnergyKwh`, `lowVoltage12vVolts`, `lastChargeTrip` ve `myTrip` değerleri için uydurma yedek sayılar kaldırıldı (`—` / `0`); `SecureTokenStorage` `Double.NaN` değerlerini güvenle saklar; REST `VehicleInfo` yanıtlarının canlı gRPC iklimlendirme durumunu sıfırlaması engellendi; tüketim birimleri `kWh/100 km` olarak düzeltildi; widget ve `WidgetRefreshJobService` taze koordinatları koruyup Wear OS senkronizasyonu yapar.
   - **Akıllı Cihazıma Aktar otomatik çözümleme:** `VehicleRouteDialog` içindeki **Hedefi önizle** düğmesi kaldırıldı; yapıştırma anında veya yazma duraklamasında (bağlantı/koordinat için 150 ms, adres için 650 ms) hedef otomatik çözümlenir.
@@ -62,7 +65,7 @@ Samsung Galaxy Watch için sıfırdan tasarlanan minimal, saf AMOLED siyah zemin
 
 ## 📊 Yolculuk Geçmişi ve Verimlilik (`backend/` + Salt Okunur Android/Web İstemcisi)
 
-`backend/` dizini, araçtan bağımsız çalışan **Cloudflare Workers Free + D1 + Statik Türkçe Web Paneli** mimarisini içerir. Bu özellik kapsamında **ToggCompanion telefon uygulaması Trumore/TVA bulutunu sorgulamaz, telemetri toplamaz, telefon oturumunu sunucuya aktarmaz ve yolculuk verisi yüklemez**; yalnızca yeni arka ucun kimlik doğrulamalı salt okunur `GET /api/v1/trips` ve `GET /api/v1/trips/:id` uç noktalarını web paneliyle birebir aynı şema üzerinden görüntüler.
+`backend/` dizini, araçtan bağımsız çalışan **Cloudflare Workers Free + D1 + Statik Türkçe Web Paneli** mimarisini içerir. Yolculuk takibi kapsamında **ToggCompanion telefon uygulaması Trumore/TVA bulutunu sorgulamaz, telemetri toplamaz ve yolculuk verisi yüklemez**; yalnızca kimlik doğrulamalı `GET /api/v1/trips` ve `GET /api/v1/trips/:id` uç noktalarını web paneliyle aynı şema üzerinden görüntüler. Sunucu kurulumu için uygulamadan başlatılan izole Togg ID oturumu (`EXTRA_BACKEND_POLLER_ACCOUNT`, `&prompt=login`) yalnızca `POST /api/v1/config` üzerinden Worker'a aktarılır ve telefonun ana `SecureTokenStorage` oturumuna dokunmaz.
 
 ### 1. Yerel Kurulum ve Çalıştırma
 
@@ -89,15 +92,15 @@ npm run demo
   npx wrangler dev
   ```
 - **Canlı Cloudflare Workers + PC Olmadan Uzaktan Erişim:**
-  - Canlı dağıtım adresi: `https://togg-companion-trip-efficiency.ahmetyozyurt.workers.dev` (Cloudflare Workers Free, `TELEMETRY_PROVIDER = "live"`, D1 `togg-trip-efficiency` ve `0001_init.sql`–`0003_live_vehicle_snapshot.sql` geçişleriyle).
+  - Canlı dağıtım adresi: `https://togg-companion-trip-efficiency.ahmetyozyurt.workers.dev` (Cloudflare Workers Free, `TELEMETRY_PROVIDER = "live"`, D1 `togg-trip-efficiency` ve `0001_init.sql`–`0004_live_vehicle_config.sql` geçişleriyle).
   - Web Paneli, kimlik doğrulamalı `GET /api/v1/trips` yanıtındaki `status.latestVehicle` alanından ek Togg yoklaması veya D1 yazması yapmadan salt okunur **Son Araç Durumu** şeridini (Batarya `%`, Tahmini Menzil, Şarj Durumu, 12V Akü, Kilit, Odometre, Dış/Kabin Sıcaklığı ve Google Haritalar konum bağlantısı) gösterir; hiçbir komut göndermez.
-  - Sunucu tarafı canlı salt okunur yoklama için araç kimlik bilgilerinizi **yalnızca şifreli Cloudflare Worker Secrets** olarak tanımlayın (kod deposuna, günlüklere veya APK'ya eklenmez):
+  - Sunucu tarafı canlı salt okunur yoklama için araç kimlik bilgilerinizi **doğrudan uygulama içinden** (**Sürüş → Yolculuklar ve Bulut Kurulumu**: önceden doldurulmuş Worker adresi, `TRIP_API_TOKEN`, VIN ve izole Togg ID girişiyle `POST /api/v1/config` / `DELETE /api/v1/config`) *veya* **şifreli Cloudflare Worker Secrets** olarak tanımlayabilirsiniz (kod deposuna, günlüklere veya APK'ya eklenmez):
     - `TOGG_VIN`: 17 haneli araç şasi numarası
-    - `TOGG_REFRESH_TOKEN`: Sunucuya özel bağımsız Togg ID `offline_access` yenileme anahtarı (PC'de `cd backend; npm run setup:togg` ile veya doğrudan telefon/web üzerinden Cloudflare Dashboard → *Workers & Pages → togg-companion-trip-efficiency → Settings → Variables and Secrets* ekranından eklenebilir)
+    - `TOGG_REFRESH_TOKEN`: Sunucuya özel bağımsız Togg ID `offline_access` yenileme anahtarı (uygulamadaki izole giriş, PC'de `cd backend; npm run setup:togg` veya Cloudflare Dashboard → *Workers & Pages → togg-companion-trip-efficiency → Settings → Variables and Secrets* üzerinden eklenebilir)
     - `TOGG_OWNER_ID` *(isteğe bağlı)*: Yalnız paylaşılan araçlar (`FriendVehicleInfo`) için
-  - D1 içindeki `oauth_session_cache` tablosu dönen `refresh_token` ve `access_token` değerlerini otomatik önbelleğe alır; gizli anahtarlar tanımlandıktan sonraki 1 dakika içinde ilk canlı araç yoklaması kendiliğinden başlar.
+  - D1 içindeki `oauth_session_cache` (ve uygulama içi kurulumda `live_vehicle_config`) dönen `refresh_token` ve `access_token` değerlerini otomatik önbelleğe alır; bağlantı doğrulandıktan sonraki 1 dakika içinde ilk canlı araç yoklaması kendiliğinden başlar.
   - **GitHub Üzerinden PC'siz CI/CD ve APK İndirme:** GitHub depo ayarlarında *Settings → Secrets and variables → Actions* altına `CLOUDFLARE_API_TOKEN` eklendiğinde `main` dalındaki her değişiklik Worker + D1 güncellemesini otomatik yayınlar; `.github/workflows/android-ci-release.yml` ise `v*` etiketi veya **Actions → Run workflow** ile Phone + Wear APK'larını doğrudan telefonunuza indirilebilir Sürüm (Release) olarak üretir.
-- **Android İstemci Ayarı:** Uygulamada **Sürüş** sekmesindeki **📊 Yolculuk Geçmişi ve Verimlilik** (veya **Ayarlar → Yolculuk Geçmişi ve Verimlilik (Sunucu)**) ekranını açıp **Sunucu** düğmesinden arka uç adresini (HTTPS Worker adresi veya yerel geliştirme için `http://127.0.0.1:8787` / `http://10.0.2.2:8787`) ve salt okunur `TRIP_API_TOKEN` erişim anahtarını girin.
+- **Android İstemci Ayarı:** Uygulamada **Sürüş** sekmesindeki **Yolculuk Geçmişi ve Verimlilik** (veya **Ayarlar → Yolculuklar ve Bulut Kurulumu**) ekranını açıp önceden doldurulmuş sunucu adresiyle birlikte `TRIP_API_TOKEN` erişim anahtarınızı ve VIN bilginizi girerek **Togg ID ile Bağla ve Başlat** (veya yalnızca okuma için **Yalnızca Sunucuya Bağlan**) seçeneğini kullanın.
 
 ### 2. Desteklenen Veri Kaynakları ve Doğrulama Sınırları
 

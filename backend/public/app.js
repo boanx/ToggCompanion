@@ -110,16 +110,16 @@ async function loadTrips() {
   const missingSecrets = Array.isArray(st.missingSecrets) ? st.missingSecrets : [];
 
   if (st.providerKind === 'live' && st.liveSecretsConfigured === false) {
-    const missingLabel = missingSecrets.length > 0 ? missingSecrets.join(', ') : 'TOGG_VIN, TOGG_REFRESH_TOKEN';
-    pollerSummary.textContent = `Canlı Togg Cloud hazır · Cloudflare Worker Secrets bekleniyor (${missingLabel})`;
+    pollerSummary.textContent = 'Canlı araç bağlantısı bekleniyor';
   } else if (st.lastErrorCode === 'TOGG_AUTH_EXPIRED') {
-    pollerSummary.textContent = `Örnekleme: Oturum yenileme gerekli (TOGG_REFRESH_TOKEN) · Son ölçüm: ${lastMeas}`;
+    pollerSummary.textContent = `Oturum yenileme gerekli · Son ölçüm: ${lastMeas}`;
   } else if (st.lastErrorCode === 'TOGG_VIN_PERMISSION_DENIED') {
-    pollerSummary.textContent = `Örnekleme: Şasi (VIN) yetkisi reddedildi · Son ölçüm: ${lastMeas}`;
+    pollerSummary.textContent = `Şasi (VIN) yetkisi reddedildi · Son ölçüm: ${lastMeas}`;
   } else if (st.lastErrorCode === 'TOGG_VEHICLE_NOT_FOUND') {
-    pollerSummary.textContent = `Örnekleme: Şasi (VIN) hesapta bulunamadı · Son ölçüm: ${lastMeas}`;
+    pollerSummary.textContent = `Şasi (VIN) hesapta bulunamadı · Son ölçüm: ${lastMeas}`;
   } else {
-    pollerSummary.textContent = `Örnekleme: ${stateTr} · Son araç ölçümü: ${lastMeas}`;
+    const vinPart = st.maskedVin ? ` · ${st.maskedVin}` : '';
+    pollerSummary.textContent = `Örnekleme: ${stateTr}${vinPart} · Son araç ölçümü: ${lastMeas}`;
   }
 
   renderVehicleStrip(st);
@@ -135,12 +135,11 @@ async function loadTrips() {
     detailContent.classList.add('hidden');
     detailEmpty.classList.remove('hidden');
     if (st.providerKind === 'live' && st.liveSecretsConfigured === false) {
-      const missingLabel = missingSecrets.length > 0 ? missingSecrets.join(', ') : 'TOGG_VIN, TOGG_REFRESH_TOKEN';
       detailEmpty.textContent =
-        `Canlı yoklamayı başlatmak için Cloudflare Worker Secrets üzerinden ${missingLabel} anahtarlarını tanımlayın (veya yerel terminalde npm run setup:togg çalıştırın). Tanımlandıktan sonra 1 dakika içinde ilk araç okuması otomatik başlar.`;
+        'Canlı araç bağlantısını TOGG Asistan uygulamasındaki Bulut Yolculuk Kaydı ekranından etkinleştirin.';
     } else if (st.providerKind === 'live') {
       detailEmpty.textContent =
-        'Canlı Togg Cloud bağlantısı etkin. Araç ilk sürüş veya park özetini yayınladığında kayıtlar burada otomatik görünecektir.';
+        'Canlı araç bağlantısı etkin. İlk sürüş veya park özeti geldiğinde kayıtlar burada otomatik görünür.';
     } else {
       detailEmpty.textContent = 'Henüz kaydedilmiş yolculuk bulunmuyor.';
     }

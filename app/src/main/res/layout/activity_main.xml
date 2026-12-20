@@ -5,21 +5,20 @@
     android:background="@color/bg_dark"
     android:orientation="vertical">
 
-    <!-- Dynamic Top Status Bar Spacer (Adapts to S25 Ultra camera cutout and status bar) -->
+    <!-- Dynamic Top Status Bar Spacer -->
     <View
         android:id="@+id/status_bar_spacer"
         android:layout_width="match_parent"
-        android:layout_height="56dp" />
+        android:layout_height="52dp" />
 
-    <!-- Fixed Header Section (Title, Badges, Settings) -->
+    <!-- Sleek Minimal Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingHorizontal="20dp"
+        android:paddingHorizontal="18dp"
         android:paddingBottom="10dp">
 
-        <!-- Row 1: Vehicle Title + Status Badge + Settings Button -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -32,18 +31,18 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:letterSpacing="-0.02"
                 android:singleLine="true"
                 android:text="@string/vehicle_title"
                 android:textColor="@color/text_primary"
-                android:textSize="28sp"
-                android:fontFamily="sans-serif-medium"
-                android:letterSpacing="-0.025" />
+                android:textSize="22sp" />
 
             <TextView
                 android:id="@+id/tv_sync_status"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="8dp"
                 android:background="@drawable/badge_pill"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="4dp"
@@ -54,190 +53,125 @@
 
             <Button
                 android:id="@+id/btn_settings"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:layout_marginStart="8dp"
-                android:background="@drawable/btn_outline"
-                android:text="@string/action_settings"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp" />
+                android:background="@drawable/btn_circle"
+                android:contentDescription="@string/action_settings"
+                android:padding="0dp"
+                android:text="⚙"
+                android:textColor="@color/text_primary"
+                android:textSize="17sp" />
         </LinearLayout>
 
-        <!-- Row 2: Plate Badge and Sync/Refresh Details -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/tv_vehicle_plate"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
+                android:layout_height="28dp"
                 android:background="@drawable/tile_bg"
                 android:gravity="center"
-                android:paddingHorizontal="12dp"
+                android:paddingHorizontal="10dp"
                 android:text="@string/plate_placeholder"
                 android:textColor="@color/accent_togg"
-                android:textSize="14sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
-            <LinearLayout
-                android:id="@+id/layout_sync_info"
+            <TextView
+                android:id="@+id/tv_vehicle_vin"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:layout_weight="1"
-                android:gravity="center_vertical"
-                android:orientation="vertical">
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="Son güncelleme: --:--"
+                android:textColor="@color/text_muted"
+                android:textSize="11.5sp" />
 
-                <TextView
-                    android:id="@+id/tv_vehicle_vin"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:singleLine="true"
-                    android:text="Akıllı Cihaz ile son senkronizasyon: --:--"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="10.5sp" />
-
-                <TextView
-                    android:id="@+id/tv_app_refresh_time"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:ellipsize="end"
-                    android:singleLine="true"
-                    android:text="Son Yenileme: --:--"
-                    android:textColor="@color/text_muted"
-                    android:textSize="10sp" />
-            </LinearLayout>
+            <TextView
+                android:id="@+id/tv_app_refresh_time"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Fixed Horizontal Tab Selector Bar -->
+    <!-- Fixed 4-Tab Equal-Width Segmented Bar -->
     <HorizontalScrollView
         android:id="@+id/tab_scroll_view"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:clipToPadding="false"
-        android:paddingHorizontal="16dp"
-        android:paddingBottom="10dp"
+        android:fillViewport="true"
+        android:paddingHorizontal="18dp"
+        android:paddingBottom="12dp"
         android:scrollbars="none">
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@drawable/tile_bg"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:padding="4dp">
 
-            <!-- Tab 0: Ana Sayfa -->
             <TextView
                 android:id="@+id/tab_home"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
                 android:background="@drawable/tab_selected_bg"
                 android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_home"
+                android:text="Araç"
                 android:textColor="@color/accent_togg"
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <!-- Tab 1: Batarya -->
-            <TextView
-                android:id="@+id/tab_battery"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/tab_unselected_bg"
-                android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_battery"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-
-            <!-- Tab 2: 12V Akü -->
-            <TextView
-                android:id="@+id/tab_aux_battery"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/tab_unselected_bg"
-                android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_aux_battery"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-
-            <!-- Tab 3: Lastikler -->
-            <TextView
-                android:id="@+id/tab_tires"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/tab_unselected_bg"
-                android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_tires"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-
-            <!-- Tab 4: Klima -->
             <TextView
                 android:id="@+id/tab_climate"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/tab_unselected_bg"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
                 android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_climate"
+                android:text="İklim"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
 
-            <!-- Tab 5: Güvenlik -->
-            <TextView
-                android:id="@+id/tab_security"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/tab_unselected_bg"
-                android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_security"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-
-            <!-- Tab 6: Sürüş -->
             <TextView
                 android:id="@+id/tab_drive"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/tab_unselected_bg"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
                 android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_drive"
+                android:text="Sürüş"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
 
-            <!-- Tab 7: Konum -->
             <TextView
                 android:id="@+id/tab_location"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="38dp"
-                android:background="@drawable/tab_unselected_bg"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
                 android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="@string/tab_location"
+                android:text="Harita"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
-            <TextView android:id="@+id/tab_directions" android:layout_width="wrap_content" android:layout_height="38dp"
-                android:layout_marginStart="8dp" android:background="@drawable/tab_unselected_bg" android:gravity="center"
-                android:paddingHorizontal="14dp" android:text="Yol Tarifi" android:textColor="@color/text_secondary" android:textSize="13sp" />
+
+            <!-- Hidden legacy tab IDs kept for safe binding compatibility -->
+            <TextView android:id="@+id/tab_battery" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
+            <TextView android:id="@+id/tab_aux_battery" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
+            <TextView android:id="@+id/tab_tires" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
+            <TextView android:id="@+id/tab_security" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
+            <TextView android:id="@+id/tab_directions" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
         </LinearLayout>
     </HorizontalScrollView>
 
@@ -253,9 +187,9 @@
             android:layout_height="match_parent"
             android:clipToPadding="false"
             android:fillViewport="true"
-            android:paddingHorizontal="20dp"
-            android:scrollbars="none"
-            android:overScrollMode="never">
+            android:overScrollMode="never"
+            android:paddingHorizontal="18dp"
+            android:scrollbars="none">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -263,7 +197,7 @@
                 android:orientation="vertical">
 
                 <!-- ============================================== -->
-                <!-- SEKME 0: ANA SAYFA (ÖZELLEŞTİRİLEBİLİR PANEL)   -->
+                <!-- TAB 0: ARAÇ (HOME OVERVIEW)                    -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_home"
@@ -272,85 +206,54 @@
                     android:orientation="vertical"
                     android:visibility="visible">
 
-                    <TextView
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="ARAÇ KONTROLÜ" android:textColor="@color/text_secondary"
-                        android:textSize="11sp" android:letterSpacing="0.16"
-                        android:paddingTop="8dp" android:paddingBottom="14dp" />
-                    <!-- Top Circular Quick Actions Bar -->
+                    <!-- Dynamic Visual Home Cards Container -->
+                    <LinearLayout
+                        android:id="@+id/home_cards_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <!-- Compact Quick Controls Card -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="12dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
                         android:orientation="vertical"
-                        android:padding="12dp">
+                        android:padding="14dp">
 
                         <LinearLayout
                             android:id="@+id/card_emotor_ready"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
                             android:layout_marginBottom="10dp"
                             android:background="@drawable/tile_bg"
                             android:clickable="true"
                             android:focusable="true"
-                            android:gravity="center"
+                            android:gravity="center_vertical"
                             android:orientation="horizontal"
-                            android:padding="16dp">
+                            android:padding="12dp"
+                            android:visibility="gone">
 
                             <ImageView
                                 android:id="@+id/iv_emotor_icon"
-                                android:layout_width="32dp"
-                                android:layout_height="32dp"
+                                android:layout_width="26dp"
+                                android:layout_height="26dp"
+                                android:layout_marginEnd="12dp"
                                 android:contentDescription="e-Motor"
-                                android:layout_marginEnd="16dp"
                                 android:src="@drawable/ic_emotor" />
 
-                            <LinearLayout
+                            <TextView
+                                android:id="@+id/tv_emotor_state"
                                 android:layout_width="0dp"
-                                android:layout_weight="1"
                                 android:layout_height="wrap_content"
-                                android:gravity="start"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:gravity="start"
-                                    android:text="e-Motor"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="16sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/tv_emotor_state"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="3dp"
-                                    android:gravity="start"
-                                    android:text="e-Motor Sürüşe Hazır Değil"
-                                    android:textColor="@color/text_secondary"
-                                    android:textSize="12sp" />
-                            </LinearLayout>
+                                android:layout_weight="1"
+                                android:text="Sürüşe Hazır"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
-                        <TextView
-                            android:id="@+id/tv_ble_status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_gravity="center_horizontal"
-                            android:layout_marginBottom="8dp"
-                            android:background="@drawable/badge_pill"
-                            android:paddingHorizontal="14dp"
-                            android:paddingVertical="6dp"
-                            android:text="Araç Bluetooth: Bağlı Değil (Dokun &amp; Bağlan)"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="12sp"
-                            android:clickable="true"
-                            android:focusable="true" />
-
-                        <!-- Circular Action Buttons Row -->
                         <LinearLayout
                             android:id="@+id/ll_quick_actions_row"
                             android:layout_width="match_parent"
@@ -358,21 +261,26 @@
                             android:gravity="center"
                             android:orientation="horizontal"
                             android:paddingVertical="4dp" />
+
+                        <TextView
+                            android:id="@+id/tv_ble_status"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="center_horizontal"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/badge_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="5dp"
+                            android:text="Yakınlık Anahtarı · Bağlan"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11.5sp" />
                     </LinearLayout>
-                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="ARAÇ ÖZETİ" android:textColor="@color/text_secondary"
-                        android:textSize="11sp" android:letterSpacing="0.16"
-                        android:paddingTop="8dp" android:paddingBottom="14dp" />
-                    <!-- Dynamic Home Cards Container (2-Column Adaptive Grid) -->
-                    <LinearLayout
-                        android:id="@+id/home_cards_container"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical" />
                 </LinearLayout>
 
                 <!-- ============================================== -->
-                <!-- SEKME 1: BATARYA & ŞARJ                        -->
+                <!-- DRILL-DOWN: BATARYA & ŞARJ                     -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_battery"
@@ -381,100 +289,62 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <!-- Hero Battery Card -->
+                    <TextView
+                        android:id="@+id/btn_back_from_battery"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/badge_pill"
+                        android:gravity="center"
+                        android:paddingHorizontal="14dp"
+                        android:text="← Araç"
+                        android:textColor="@color/accent_togg"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/card_bg"
+                        android:layout_marginBottom="14dp"
+                        android:background="@drawable/card_bg_mint"
+                        android:gravity="center_horizontal"
                         android:orientation="vertical"
-                        android:padding="20dp">
+                        android:padding="18dp">
 
-                        <RelativeLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content">
+                        <TextView
+                            android:id="@+id/tv_charging_status"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/badge_pill"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="4dp"
+                            android:text="@string/not_charging"
+                            android:textColor="@color/accent_togg"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
 
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="@string/battery_title"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tv_charging_status"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_alignParentEnd="true"
-                                android:text="@string/not_charging"
-                                android:textColor="@color/text_muted"
-                                android:textSize="12sp" />
-                        </RelativeLayout>
+                        <com.togg.companion.ui.BatteryArcGaugeView
+                            android:id="@+id/battery_detail_gauge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:id="@+id/tv_battery_soc"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="82%"
-                                android:textColor="@color/accent_togg"
-                                android:textSize="48sp"
-                                android:textStyle="bold" />
-
-                            <View
-                                android:layout_width="1.5dp"
-                                android:layout_height="40dp"
-                                android:layout_marginHorizontal="20dp"
-                                android:background="@color/card_stroke" />
-
-                            <LinearLayout
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:id="@+id/tv_range_km"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="426 km"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="26sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/range_unit"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="12sp" />
-                            </LinearLayout>
+                            android:visibility="gone">
+                            <TextView android:id="@+id/tv_battery_soc" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+                            <TextView android:id="@+id/tv_range_km" android:layout_width="wrap_content" android:layout_height="wrap_content" />
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- Charging Details Card -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
                         android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="12dp"
-                            android:text="Şarj Durumu &amp; Güç"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
+                        android:padding="14dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -488,24 +358,9 @@
                                 android:layout_weight="1"
                                 android:background="@drawable/tile_bg"
                                 android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/charge_mode_label"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_charge_mode"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="Bilgi yok"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
+                                android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/charge_mode_label" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_charge_mode" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="—" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" />
                             </LinearLayout>
 
                             <LinearLayout
@@ -515,49 +370,16 @@
                                 android:layout_weight="1"
                                 android:background="@drawable/tile_bg"
                                 android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="Çekilen Güç"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_charge_power"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="Bilgi yok"
-                                    android:textColor="@color/accent_togg"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
+                                android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Şarj Gücü" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_charge_power" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="—" android:textColor="@color/accent_togg" android:textSize="13.5sp" android:textStyle="bold" />
                             </LinearLayout>
                         </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- Battery Capacity & Limits Card -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/card_bg"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="12dp"
-                            android:text="Batarya Kapasite &amp; Seans"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
                             android:orientation="horizontal">
 
                             <LinearLayout
@@ -567,24 +389,9 @@
                                 android:layout_weight="1"
                                 android:background="@drawable/tile_bg"
                                 android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/battery_capacity"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_battery_capacity"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="88.5 kWh"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
+                                android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Kapasite" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_battery_capacity" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="88.5 kWh" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" />
                             </LinearLayout>
 
                             <LinearLayout
@@ -594,24 +401,9 @@
                                 android:layout_weight="1"
                                 android:background="@drawable/tile_bg"
                                 android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/last_charge_session"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_last_charge_kwh"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="+34.2 kWh"
-                                    android:textColor="@color/status_green"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
+                                android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Son Seans" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_last_charge_kwh" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="—" android:textColor="@color/status_green" android:textSize="13.5sp" android:textStyle="bold" />
                             </LinearLayout>
                         </LinearLayout>
 
@@ -620,14 +412,14 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
-                            android:text="Batarya sıcaklığı &amp; çevrim verisi bekleniyor"
                             android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
+                            android:textSize="12sp"
+                            android:visibility="gone" />
                     </LinearLayout>
                 </LinearLayout>
 
                 <!-- ============================================== -->
-                <!-- SEKME 2: 12V DESTEK AKÜSÜ                      -->
+                <!-- DRILL-DOWN: 12V AKÜ                            -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_aux_battery"
@@ -636,42 +428,50 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
+                    <TextView
+                        android:id="@+id/btn_back_from_aux"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/badge_pill"
+                        android:gravity="center"
+                        android:paddingHorizontal="14dp"
+                        android:text="← Araç"
+                        android:textColor="@color/accent_togg"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/card_bg"
+                        android:background="@drawable/card_bg_lavender"
+                        android:gravity="center_horizontal"
                         android:orientation="vertical"
-                        android:padding="20dp">
+                        android:padding="24dp">
 
-                        <RelativeLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content">
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="12V Akü"
+                            android:textColor="@color/accent_purple"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
 
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="@string/aux_battery_title"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tv_12v_soc"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_alignParentEnd="true"
-                                android:text="%94"
-                                android:textColor="@color/status_green"
-                                android:textSize="28sp"
-                                android:textStyle="bold" />
-                        </RelativeLayout>
+                        <TextView
+                            android:id="@+id/tv_12v_soc"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="%94"
+                            android:textColor="@color/status_green"
+                            android:textSize="44sp"
+                            android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/tv_12v_status"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
+                            android:layout_marginTop="6dp"
                             android:text="@string/aux_battery_ok"
                             android:textColor="@color/status_green"
                             android:textSize="14sp"
@@ -682,41 +482,14 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Voltaj: 13.4 V"
-                            android:textColor="@color/text_muted"
-                            android:textSize="13sp" />
-                    </LinearLayout>
-
-                    <!-- Guide & Advisory Card -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/tile_bg"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/aux_battery_guide_title"
-                            android:textColor="@color/accent_togg"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:lineSpacingExtra="3dp"
-                            android:text="@string/aux_battery_guide_desc"
+                            android:text="—"
                             android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
+                            android:textSize="13sp" />
                     </LinearLayout>
                 </LinearLayout>
 
                 <!-- ============================================== -->
-                <!-- SEKME 3: LASTİKLER (TPMS)                      -->
+                <!-- DRILL-DOWN: LASTİKLER (TPMS)                   -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_tires"
@@ -725,185 +498,88 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
+                    <TextView
+                        android:id="@+id/btn_back_from_tires"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/badge_pill"
+                        android:gravity="center"
+                        android:paddingHorizontal="14dp"
+                        android:text="← Araç"
+                        android:textColor="@color/accent_togg"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
+                        android:gravity="center_horizontal"
                         android:orientation="vertical"
                         android:padding="16dp">
 
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="12dp"
-                            android:text="@string/tpms_title"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
-
-                        <!-- Front Wheels Row -->
-                        <LinearLayout
+                        <com.togg.companion.ui.VehicleStatusVisualView
+                            android:id="@+id/tires_detail_visual"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/front_left"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_tp_fl"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="36.3 psi • 23°C"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/front_right"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_tp_fr"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="36.3 psi • 23°C"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </LinearLayout>
-
-                        <!-- Rear Wheels Row -->
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/rear_left"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_tp_rl"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="37.7 psi • 24°C"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/rear_right"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_tp_rr"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="37.7 psi • 24°C"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- Sensor Health Card -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/tile_bg"
-                        android:orientation="vertical"
-                        android:padding="14dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/tpms_sensor_status"
-                            android:textColor="@color/text_muted"
-                            android:textSize="11sp" />
+                            android:layout_height="wrap_content" />
 
                         <TextView
                             android:id="@+id/tv_tpms_sensor_status"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="@string/tpms_sensor_ok"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/badge_pill"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="4dp"
+                            android:text="Sensörler Normal"
                             android:textColor="@color/status_green"
-                            android:textSize="13sp"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="Önerilen Fabrika Basıncı: 36 PSI (2.5 bar)"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
+                            android:layout_marginTop="6dp"
+                            android:text="Önerilen: 36 PSI"
+                            android:textColor="@color/text_muted"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/card_bg"
+                        android:orientation="vertical"
+                        android:padding="14dp">
+
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Ön Sol" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_tp_fl" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" />
+                            </LinearLayout>
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Ön Sağ" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_tp_fr" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Arka Sol" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_tp_rl" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" />
+                            </LinearLayout>
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Arka Sağ" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_tp_rr" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
                 <!-- ============================================== -->
-                <!-- SEKME 4: İKLİMLENDİRME (HVAC)                  -->
+                <!-- TAB 1: İKLİM (INTERACTIVE DIAL)                -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_climate"
@@ -912,133 +588,27 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <!-- HVAC Overview Card -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
+                        android:gravity="center_horizontal"
                         android:orientation="vertical"
-                        android:padding="16dp">
+                        android:padding="18dp">
 
                         <TextView
+                            android:id="@+id/tv_climate_status"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginBottom="10dp"
-                            android:text="@string/hvac_title"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp"
+                            android:background="@drawable/badge_pill"
+                            android:paddingHorizontal="14dp"
+                            android:paddingVertical="4dp"
+                            android:text="@string/climate_off"
+                            android:textColor="@color/text_muted"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/cabin_temp"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_cabin_temp"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="22.0°C"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="16sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/target_temp"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_target_hvac"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="21.5°C"
-                                    android:textColor="@color/accent_togg"
-                                    android:textSize="16sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/outdoor_temp"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_outdoor_temp"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="17.5°C"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="16sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- Climate Interactive Controls Card -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/card_bg"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <RelativeLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="8dp">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="@string/climate_control_title"
-                                android:textColor="@color/accent_togg"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tv_climate_status"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_alignParentEnd="true"
-                                android:text="@string/climate_off"
-                                android:textColor="@color/text_muted"
-                                android:textSize="12sp" />
-                        </RelativeLayout>
-
-                        <!-- Temp Adjuster -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -1048,79 +618,86 @@
 
                             <Button
                                 android:id="@+id/btn_temp_minus"
-                                android:layout_width="44dp"
-                                android:layout_height="48dp"
+                                android:layout_width="46dp"
+                                android:layout_height="46dp"
                                 android:background="@drawable/btn_circle"
-                                android:text="-"
+                                android:padding="0dp"
+                                android:text="−"
                                 android:textColor="@color/accent_togg"
-                                android:textSize="20sp"
+                                android:textSize="22sp"
                                 android:textStyle="bold" />
 
-                            <TextView
-                                android:id="@+id/tv_control_target_temp"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginHorizontal="20dp"
-                                android:text="21.5°C"
-                                android:textColor="@color/text_primary"
-                                android:textSize="24sp"
-                                android:textStyle="bold" />
+                            <com.togg.companion.ui.ClimateDialView
+                                android:id="@+id/climate_dial_view"
+                                android:layout_width="214dp"
+                                android:layout_height="214dp"
+                                android:layout_marginHorizontal="6dp" />
 
                             <Button
                                 android:id="@+id/btn_temp_plus"
-                                android:layout_width="44dp"
-                                android:layout_height="48dp"
+                                android:layout_width="46dp"
+                                android:layout_height="46dp"
                                 android:background="@drawable/btn_circle"
+                                android:padding="0dp"
                                 android:text="+"
                                 android:textColor="@color/accent_togg"
-                                android:textSize="20sp"
+                                android:textSize="22sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
-                        <!-- Buttons Row -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginBottom="14dp"
                             android:orientation="horizontal">
 
-                            <Button
-                                android:id="@+id/btn_climate_toggle"
+                            <LinearLayout
                                 android:layout_width="0dp"
-                                android:layout_height="48dp"
-                                android:layout_marginEnd="4dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
-                                android:background="@drawable/btn_gradient"
-                                android:text="@string/action_start_climate"
-                                android:textColor="@color/white"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
+                                android:background="@drawable/tile_bg"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Kabin İçi" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_cabin_temp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="18sp" android:textStyle="bold" />
+                            </LinearLayout>
 
-                            <Button
-                                android:id="@+id/btn_defrost"
+                            <LinearLayout
                                 android:layout_width="0dp"
-                                android:layout_height="48dp"
-                                android:layout_marginStart="4dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
                                 android:layout_weight="1"
-                                android:background="@drawable/btn_outline"
-                                android:text="@string/action_defrost"
-                                android:textColor="@color/accent_blue"
-                                android:textSize="12sp" />
+                                android:background="@drawable/tile_bg"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Dış Ortam" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_outdoor_temp" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="18sp" android:textStyle="bold" />
+                            </LinearLayout>
                         </LinearLayout>
 
-                        <TextView
-                            android:id="@+id/tv_climate_note"
+                        <Button
+                            android:id="@+id/btn_climate_toggle"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:lineSpacingExtra="2dp"
-                            android:text="Uzaktan iklimlendirme Togg TVA gRPC servisi üzerinden gönderilir ve etkinleştirildiğinde 15 dakika çalışır (16.0°C – 30.0°C). Uyku modundaki aracın uyanması 1-2 dakika sürebilir."
-                            android:textColor="@color/text_secondary"
-                            android:textSize="11.5sp" />
+                            android:layout_height="50dp"
+                            android:background="@drawable/btn_gradient"
+                            android:text="@string/action_start_climate"
+                            android:textAllCaps="false"
+                            android:textColor="@color/white"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <!-- Hidden legacy climate bindings -->
+                        <TextView android:id="@+id/tv_target_hvac" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
+                        <TextView android:id="@+id/tv_control_target_temp" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
+                        <Button android:id="@+id/btn_defrost" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" />
                     </LinearLayout>
                 </LinearLayout>
 
                 <!-- ============================================== -->
-                <!-- SEKME 5: GÜVENLİK & KAPILAR                    -->
+                <!-- DRILL-DOWN: GÜVENLİK & DİJİTAL ANAHTAR         -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_security"
@@ -1129,30 +706,32 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <!-- Door Lock & Trunk Master Card -->
+                    <TextView
+                        android:id="@+id/btn_back_from_security"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/badge_pill"
+                        android:gravity="center"
+                        android:paddingHorizontal="14dp"
+                        android:text="← Araç"
+                        android:textColor="@color/accent_togg"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
                         android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="12dp"
-                            android:text="@string/controls_title"
-                            android:textColor="@color/accent_togg"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
+                        android:padding="14dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:orientation="horizontal">
 
-                            <!-- Door Lock Button -->
                             <LinearLayout
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
@@ -1161,28 +740,10 @@
                                 android:background="@drawable/tile_bg"
                                 android:orientation="vertical"
                                 android:padding="12dp">
-
-                                <TextView
-                                    android:id="@+id/tv_door_status"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/door_locked"
-                                    android:textColor="@color/status_green"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-
-                                <Button
-                                    android:id="@+id/btn_door_toggle"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="48dp"
-                                    android:layout_marginTop="8dp"
-                                    android:background="@drawable/btn_outline"
-                                    android:text="@string/action_toggle_doors"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="12sp" />
+                                <TextView android:id="@+id/tv_door_status" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/door_locked" android:textColor="@color/status_green" android:textSize="13sp" android:textStyle="bold" />
+                                <Button android:id="@+id/btn_door_toggle" android:layout_width="match_parent" android:layout_height="44dp" android:layout_marginTop="10dp" android:background="@drawable/btn_outline" android:text="Kilit Aç" android:textAllCaps="false" android:textColor="@color/text_primary" android:textSize="12.5sp" />
                             </LinearLayout>
 
-                            <!-- Trunk Button -->
                             <LinearLayout
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
@@ -1191,107 +752,40 @@
                                 android:background="@drawable/tile_bg"
                                 android:orientation="vertical"
                                 android:padding="12dp">
-
-                                <TextView
-                                    android:id="@+id/tv_trunk_status"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/trunk_closed"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-
-                                <Button
-                                    android:id="@+id/btn_trunk_toggle"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="48dp"
-                                    android:layout_marginTop="8dp"
-                                    android:background="@drawable/btn_outline"
-                                    android:text="@string/action_toggle_trunk"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="12sp" />
+                                <TextView android:id="@+id/tv_trunk_status" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/trunk_closed" android:textColor="@color/text_muted" android:textSize="13sp" android:textStyle="bold" />
+                                <Button android:id="@+id/btn_trunk_toggle" android:layout_width="match_parent" android:layout_height="44dp" android:layout_marginTop="10dp" android:background="@drawable/btn_outline" android:text="Bagajı Aç" android:textAllCaps="false" android:textColor="@color/text_primary" android:textSize="12.5sp" />
                             </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- Doors & Apertures Status Breakdown -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
                         android:orientation="vertical"
                         android:padding="16dp">
 
                         <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="10dp"
-                            android:text="Kapı ve Kapak Durumları"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
-
-                        <TextView
                             android:id="@+id/tv_sec_front_doors"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="• Sol Ön / Sağ Ön Kapı: —"
-                            android:textColor="@color/text_primary"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/tv_sec_rear_doors"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="• Sol Arka / Sağ Arka Kapı: —"
-                            android:textColor="@color/text_primary"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/tv_sec_apertures"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="• Bagaj Kapağı: —"
-                            android:textColor="@color/text_primary"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/tv_sec_windows"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="• Camlar: BLE bağlı değil (Bulut sağlamıyor)"
-                            android:textColor="@color/text_primary"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/tv_sec_ble_capabilities"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="• BLE Menzil &amp; Güç Modu: —"
-                            android:textColor="@color/text_primary"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/tv_sec_vehicle_warnings"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="• Araç Uyarıları &amp; Sürüm: —"
+                            android:text="Kapı ve cam detayı yakınlık bağlantısı ile görüntülenir."
                             android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
+                            android:textSize="12.5sp" />
+
+                        <TextView android:id="@+id/tv_sec_rear_doors" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/text_primary" android:textSize="12.5sp" android:visibility="gone" />
+                        <TextView android:id="@+id/tv_sec_apertures" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/text_primary" android:textSize="12.5sp" android:visibility="gone" />
+                        <TextView android:id="@+id/tv_sec_windows" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/text_primary" android:textSize="12.5sp" android:visibility="gone" />
+                        <TextView android:id="@+id/tv_sec_ble_capabilities" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/text_secondary" android:textSize="12sp" android:visibility="gone" />
+                        <TextView android:id="@+id/tv_sec_vehicle_warnings" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/text_secondary" android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- DİJİTAL ANAHTAR (TRUMORE KEY SHARING & SAAT SENKRONİZASYONU) -->
                     <LinearLayout
                         android:id="@+id/card_digital_key"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
                         android:orientation="vertical"
                         android:padding="16dp">
@@ -1301,74 +795,21 @@
                             android:layout_height="wrap_content"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Trumore Dijital Anahtar"
-                                android:textColor="@color/accent_purple"
-                                android:textSize="14sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tv_phone_key_badge"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:background="@drawable/badge_pill"
-                                android:paddingHorizontal="10dp"
-                                android:paddingVertical="3dp"
-                                android:text="YOK"
-                                android:textColor="@color/text_muted"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
+                            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Dijital Anahtar" android:textColor="@color/accent_purple" android:textSize="14sp" android:textStyle="bold" />
+                            <TextView android:id="@+id/tv_phone_key_badge" android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/badge_pill" android:paddingHorizontal="10dp" android:paddingVertical="3dp" android:text="YOK" android:textColor="@color/text_muted" android:textSize="11sp" android:textStyle="bold" />
                         </LinearLayout>
 
-                        <TextView
-                            android:id="@+id/tv_phone_key_info"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="Kayıtlı dijital anahtar bulunamadı. Trumore uygulamasından paylaşılan davet bağlantısını açarak veya referans kodu girerek anahtar ekleyebilirsiniz."
-                            android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
+                        <TextView android:id="@+id/tv_phone_key_info" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="Kayıtlı anahtar yok." android:textColor="@color/text_secondary" android:textSize="12.5sp" />
 
-                        <LinearLayout
-                            android:id="@+id/layout_phone_key_actions"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:orientation="horizontal">
-
-                            <Button
-                                android:id="@+id/btn_copy_key_to_watch"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/btn_gradient"
-                                android:text="Saate Kopyala"
-                                android:textColor="@color/white"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btn_manage_digital_key"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/btn_outline"
-                                android:text="Yönet / Ekle"
-                                android:textColor="@color/accent_purple"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
+                        <LinearLayout android:id="@+id/layout_phone_key_actions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
+                            <Button android:id="@+id/btn_copy_key_to_watch" android:layout_width="0dp" android:layout_height="42dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:background="@drawable/btn_gradient" android:text="Saate Aktar" android:textAllCaps="false" android:textColor="@color/white" android:textSize="12.5sp" android:textStyle="bold" />
+                            <Button android:id="@+id/btn_manage_digital_key" android:layout_width="0dp" android:layout_height="42dp" android:layout_marginStart="4dp" android:layout_weight="1" android:background="@drawable/btn_outline" android:text="Kurulum" android:textAllCaps="false" android:textColor="@color/accent_purple" android:textSize="12.5sp" android:textStyle="bold" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
                 <!-- ============================================== -->
-                <!-- SEKME 6: SÜRÜŞ İSTATİSTİKLERİ                  -->
+                <!-- TAB 2: SÜRÜŞ & YOLCULUKLAR                     -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_drive"
@@ -1377,84 +818,66 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <LinearLayout android:id="@+id/drive_odometer_container" android:layout_width="match_parent"
-                        android:layout_height="wrap_content" android:orientation="vertical" />
+                    <LinearLayout
+                        android:id="@+id/drive_odometer_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
                         android:orientation="vertical"
                         android:padding="16dp">
 
-                        <RelativeLayout
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginBottom="12dp">
+                            android:layout_marginBottom="12dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
 
                             <TextView
-                                android:layout_width="wrap_content"
+                                android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:text="@string/drive_stats_title"
-                                android:textColor="@color/accent_togg"
-                                android:textSize="14sp"
+                                android:layout_weight="1"
+                                android:text="Yolculuk Özeti"
+                                android:textColor="@color/text_primary"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/tv_drive_mode"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_alignParentEnd="true"
                                 android:background="@drawable/badge_pill"
                                 android:paddingHorizontal="10dp"
                                 android:paddingVertical="3dp"
-                                android:text="Sürüş Modu: Bilgi yok"
+                                android:text="Mod: —"
                                 android:textColor="@color/accent_togg"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
-                        </RelativeLayout>
-                        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                            android:text="Son alınan araç verisindeki mod" android:textColor="@color/text_muted" android:textSize="12sp" />
+                        </LinearLayout>
 
-
-                    </LinearLayout>
-
-                    <!-- Last Trip Breakdown -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/card_bg"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="12dp"
-                            android:text="@string/last_trip_title"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
-
-                        <!-- 3-Way Trip Selector: Güncel Sürüş / Son Şarjdan / Yolculuğum -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginBottom="12dp"
+                            android:background="@drawable/tile_bg"
                             android:gravity="center"
-                            android:orientation="horizontal">
+                            android:orientation="horizontal"
+                            android:padding="3dp">
 
                             <TextView
                                 android:id="@+id/btn_trip_current"
                                 android:layout_width="0dp"
                                 android:layout_height="34dp"
-                                android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/tab_selected_bg"
                                 android:gravity="center"
-                                android:text="@string/trip_current"
+                                android:text="Güncel"
                                 android:textColor="@color/accent_togg"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -1463,11 +886,10 @@
                                 android:id="@+id/btn_trip_charge"
                                 android:layout_width="0dp"
                                 android:layout_height="34dp"
-                                android:layout_marginHorizontal="4dp"
                                 android:layout_weight="1"
-                                android:background="@drawable/tab_unselected_bg"
+                                android:background="@android:color/transparent"
                                 android:gravity="center"
-                                android:text="@string/trip_last_charge"
+                                android:text="Şarjdan"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
 
@@ -1475,177 +897,77 @@
                                 android:id="@+id/btn_trip_my"
                                 android:layout_width="0dp"
                                 android:layout_height="34dp"
-                                android:layout_marginStart="4dp"
                                 android:layout_weight="1"
-                                android:background="@drawable/tab_unselected_bg"
+                                android:background="@android:color/transparent"
                                 android:gravity="center"
-                                android:text="@string/trip_my"
+                                android:text="Yolculuğum"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
                         </LinearLayout>
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/trip_distance"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_trip_dist"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="42.8 km"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="14sp"
-                                    android:textStyle="bold" />
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Mesafe" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_trip_dist" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="16sp" android:textStyle="bold" />
                             </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/trip_duration"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_trip_dur"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="45 dk"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="14sp"
-                                    android:textStyle="bold" />
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Süre" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_trip_dur" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="16sp" android:textStyle="bold" />
                             </LinearLayout>
                         </LinearLayout>
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/avg_consumption"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_trip_consumption"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="17.4 kWh/100 km"
-                                    android:textColor="@color/accent_togg"
-                                    android:textSize="14sp"
-                                    android:textStyle="bold" />
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Tüketim" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_trip_consumption" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/accent_togg" android:textSize="15sp" android:textStyle="bold" />
                             </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/tile_bg"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/avg_speed"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/tv_trip_speed"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="57 km/s"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="14sp"
-                                    android:textStyle="bold" />
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/tile_bg" android:orientation="vertical" android:padding="12dp">
+                                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Ort. Hız" android:textColor="@color/text_muted" android:textSize="11sp" />
+                                <TextView android:id="@+id/tv_trip_speed" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="—" android:textColor="@color/text_primary" android:textSize="16sp" android:textStyle="bold" />
                             </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- Independent Read-Only Trip History & Efficiency Backend Card -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/card_bg"
+                        android:layout_marginBottom="14dp"
+                        android:background="@drawable/card_bg_blue"
                         android:orientation="vertical"
                         android:padding="16dp">
 
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Yolculuk Geçmişi ve Verimlilik"
-                            android:textColor="@color/accent_togg"
-                            android:textSize="14sp"
+                            android:text="Bulut Yolculuklar ve Verimlilik"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15sp"
                             android:textStyle="bold" />
 
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="Bağımsız sunucu tarafından kaydedilen tamamlanmış yolculukları, iklimlendirme etkisini ve 0–100 verimlilik puanlarını görüntüleyin."
+                            android:layout_marginTop="4dp"
+                            android:text="Geçmiş sürüşleri ve verimlilik puanlarını görüntüleyin."
                             android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
+                            android:textSize="12.5sp" />
 
                         <Button
                             android:id="@+id/btn_open_trip_history"
                             android:layout_width="match_parent"
-                            android:layout_height="44dp"
+                            android:layout_height="46dp"
                             android:layout_marginTop="12dp"
-                            android:background="@drawable/btn_outline"
-                            android:text="Yolculuk Geçmişi ve Verimlilik Ekranını Aç"
-                            android:textColor="@color/accent_togg"
-                            android:textSize="12.5sp"
+                            android:background="@drawable/btn_gradient"
+                            android:text="Yolculuklar ve Bulut Kurulumu"
+                            android:textAllCaps="false"
+                            android:textColor="@color/white"
+                            android:textSize="13.5sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
 
                 <!-- ============================================== -->
-                <!-- SEKME 7: KONUM & PARK                          -->
+                <!-- TAB 3: HARİTA (KONUM + ROTA + ABRP)            -->
                 <!-- ============================================== -->
                 <LinearLayout
                     android:id="@+id/page_location"
@@ -1657,82 +979,94 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="18dp"
+                        android:layout_marginBottom="14dp"
                         android:background="@drawable/card_bg"
                         android:orientation="vertical"
                         android:padding="16dp">
 
                         <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/park_location_title"
-                            android:textColor="@color/accent_togg"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-
-                        <TextView
                             android:id="@+id/tv_park_address"
-                            android:layout_width="wrap_content"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="Aracın konumu belirleniyor..."
+                            android:text="Konum alınıyor..."
                             android:textColor="@color/text_primary"
-                            android:textSize="16sp"
+                            android:textSize="15.5sp"
                             android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tv_gps_coords"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="GPS: 39.925054, 32.834755"
-                            android:textColor="@color/text_muted"
-                            android:textSize="12sp" />
 
                         <TextView
                             android:id="@+id/tv_park_duration"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="Park süresi hesaplanıyor..."
-                            android:textColor="@color/status_green"
-                            android:textSize="13sp" />
+                            android:layout_marginTop="3dp"
+                            android:textColor="@color/accent_togg"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tv_gps_coords"
+                            android:layout_width="0dp"
+                            android:layout_height="0dp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:id="@+id/location_map_container"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="vertical" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btn_walk_to_car"
+                                android:layout_width="0dp"
+                                android:layout_height="44dp"
+                                android:layout_marginEnd="5dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/btn_gradient"
+                                android:text="Aracıma Yürü"
+                                android:textAllCaps="false"
+                                android:textColor="@color/white"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btn_send_route_from_map"
+                                android:layout_width="0dp"
+                                android:layout_height="44dp"
+                                android:layout_marginStart="5dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/btn_outline"
+                                android:text="Rota Gönder"
+                                android:textAllCaps="false"
+                                android:textColor="@color/accent_togg"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
 
-                    <Button
-                        android:id="@+id/btn_walk_to_car"
+                    <LinearLayout
+                        android:id="@+id/page_directions"
                         android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginBottom="18dp"
-                        android:background="@drawable/btn_gradient"
-                        android:text="@string/action_walk_to_car"
-                        android:textColor="@color/white"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
                 </LinearLayout>
 
-                <!-- Global Action Buttons at Bottom of Every Page -->
+                <!-- Hidden legacy global button (moved into Settings) -->
                 <Button
                     android:id="@+id/btn_open_trumore"
-                    android:layout_width="match_parent"
-                    android:layout_height="52dp"
-                    android:layout_marginTop="10dp"
-                    android:layout_marginBottom="10dp"
-                    android:background="@drawable/btn_gradient"
-                    android:text="@string/action_open_trumore"
-                    android:textColor="@color/white"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <LinearLayout android:id="@+id/page_directions" android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:orientation="vertical" android:visibility="gone" />
+                    android:layout_width="0dp"
+                    android:layout_height="0dp"
+                    android:visibility="gone" />
 
                 <!-- Dynamic Bottom Navigation Bar Spacer -->
                 <View
                     android:id="@+id/nav_bar_spacer"
                     android:layout_width="match_parent"
                     android:layout_height="32dp" />
-
             </LinearLayout>
         </ScrollView>
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>

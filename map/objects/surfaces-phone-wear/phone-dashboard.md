@@ -3,24 +3,26 @@ type: object
 cluster: surfaces-phone-wear
 universe: live
 status: verified
-verified_at: 2026-12-09
-verified_commit: 8f6ae31f
+verified_at: 2026-12-20
+verified_commit: b2365f12
 entity: app/src/main/java/com/togg/companion/ui/MainActivity.java
-description: Primary AMOLED phone UI, persisted HomeCardLayout ordering, WebView map capture, and masked AppLog
+description: Streamlined 4-tab AMOLED visual phone UI, custom canvas views, HomeCardLayout ordering, WebView map capture, and masked AppLog
 ---
 
 # Phone Dashboard (`MainActivity`, `HomeCardLayout`, `AppLog`)
 
-Primary phone user interface (`MainActivity`), persisted home-tab card layout model (`HomeCardLayout`), and PII-masking rotating diagnostic logger (`AppLog`).
+Primary phone user interface (`MainActivity`), custom visual canvas components (`BatteryArcGaugeView`, `ClimateDialView`, `VehicleStatusVisualView`), persisted home-tab card layout model (`HomeCardLayout`), and PII-masking rotating diagnostic logger (`AppLog`).
 
 ## Why this shape
 
-- Coordinates all three channels (TVA Cloud telemetry, BLE Smart Access controls, and Directions/route transfer) in one zero-dependency native Activity while keeping pure layout ordering (`HomeCardLayout`) and secret-redacted logging (`AppLog`) in standalone, unit-tested core helpers.
+- Coordinates all three channels (TVA Cloud telemetry, BLE Smart Access controls, and Directions/route transfer) in one zero-dependency native Activity with a concise 4-tab consumer layout (`Araç`, `İklim`, `Sürüş`, `Harita`) and drill-down sub-views while keeping pure layout ordering (`HomeCardLayout`) and secret-redacted logging (`AppLog`) in standalone, unit-tested core helpers.
 - Captures map snapshots strictly by drawing the attached/visible map `WebView` onto its own `Canvas` after `postVisualStateCallback` (never via window `PixelCopy`, which previously leaked other tabs into the home widget).
 
 ## Shape
 
-- `MainActivity` (`app/src/main/java/com/togg/companion/ui/MainActivity.java`): 9-tab dashboard (`selectTab` — Home, Battery, 12V, Tires, Climate `TAB_CLIMATE`, Security `TAB_SECURITY`, Drive/Trips, Location, Directions via `DirectionsPage`), live/cached telemetry + gRPC climate status binding (`refreshClimateStatus`, `sendClimateCommand`, preserving live gRPC climate state across REST `VehicleInfo` refreshes), customizable quick actions (`lock`, `trunk`, `climate`, `route`, `locate` via long-press or Settings `showQuickActionsEditorDialog`), static launcher shortcuts (`shortcuts.xml`: Lock, Unlock, Climate Start, Locate), per-window/per-door/BLE-capability & cloud-warning Security bindings (`updateSecurityTelemetryUi` + home alert banner), Smart Access action dispatch (`executeDigitalKeyAction`), and embedded Google Maps `WebView` feeding `WidgetMapSnapshotStore`.
+- `MainActivity` (`app/src/main/java/com/togg/companion/ui/MainActivity.java`): 4-tab segmented dashboard (`Araç`, `İklim`, `Sürüş`, `Harita` with `page_directions` nested inside `Harita`), drill-down detail views (`battery`, `12v`, `tires`, `security`) with `"← Araç"` back pills, live/cached telemetry + gRPC climate status binding (`refreshClimateStatus`, `sendClimateCommand`, `setTargetTemperature` preserving live gRPC climate state across REST `VehicleInfo` refreshes), customizable quick actions (`lock`, `trunk`, `climate`, `route`, `locate` via long-press or Settings `showQuickActionsEditorDialog`), static launcher shortcuts (`shortcuts.xml`), consumer-simplified Security bindings (`updateSecurityTelemetryUi` hides BLE-only door/window rows when disconnected), Smart Access action dispatch (`executeDigitalKeyAction`), and embedded Google Maps `WebView` feeding `WidgetMapSnapshotStore`.
+- Custom visual views: `BatteryArcGaugeView` (240° glowing SoC arc gauge & range), `ClimateDialView` (interactive `16.0–30.0°C` circular thermostat dial with `0.5°C` snap), and `VehicleStatusVisualView` (top-down Fastback silhouette with 4 tire PSI badges, roof lock state, and amber door/trunk/window highlights).
+- Restyled dark-glass secondary surfaces: grouped `dialog_settings.xml` (incl. `btn_settings_open_trumore`), compact `DirectionsPage`, pill-toggled `SmartAccessSetupDialog`, dark `VehicleRouteDialog`, and `OdometerExportActivity`.
 - `HomeCardLayout` (`app/src/main/java/com/togg/companion/core/HomeCardLayout.java`): normalizes saved card order (`order`), visibility migration (`upgradeVisible`, v3 adds `climate`), full-width cards (`location`, `odometer`, `abrp`), and 2-column row packing (`rows`).
 - `AppLog` (`app/src/main/java/com/togg/companion/core/AppLog.java`): rotating internal log (`event`, `share` via `FileProvider`) masking Bearer tokens, URLs, emails, UUIDs, VINs, hex keys, and coordinate pairs.
 

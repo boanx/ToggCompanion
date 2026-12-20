@@ -2,7 +2,10 @@ import type { Env, TelemetryProvider, VehicleQuickSnapshot } from './types.ts';
 import { D1SyntheticTelemetryProvider } from './providers/synthetic-fixtures.ts';
 import {
   LiveToggCloudTelemetryProvider,
-  inspectLiveSecrets,
+  ToggCloudHttpError,
+  clearStoredLiveConfig,
+  inspectLiveConfig,
+  saveAndVerifyLiveConfig,
 } from './providers/live-telemetry-provider.ts';
 import {
   getCalibrationDistributionForTrip,
@@ -11,6 +14,8 @@ import {
   runScheduledPollTick,
 } from './polling/polling-engine.ts';
 import { CONSUMPTION_MODEL_VERSION } from './model/consumption-model.ts';
+
+const MAX_CONFIG_BODY_BYTES = 16_384;
 
 export interface ScheduledController {
   scheduledTime: number;
@@ -25,6 +30,17 @@ export function resolveTelemetryProvider(env: Env): TelemetryProvider {
   const mode = (env.TELEMETRY_PROVIDER ?? 'synthetic').trim().toLowerCase();
   if (mode === 'live') {
     return new LiveToggCloudTelemetryProvider(env.DB, env);
+  }
+  return new D1SyntheticTelemetryProvider(env.DB, env.SYNTHETIC_SCENARIO ?? 'default-commute');
+}
+
+export async function resolveTelemetryProviderAsync(
+  env: Env,
+  fetchFn?: typeof fetch
+): Promise<TelemetryProvider> {
+  const mode = (env.TELEMETRY_PROVIDER ?? 'synthetic').trim().toLowerCase();
+  if (mode === 'live') {
+    return LiveToggCloudTelemetryProvider.create(env.DB, env, fetchFn);
   }
   return new D1SyntheticTelemetryProvider(env.DB, env.SYNTHETIC_SCENARIO ?? 'default-commute');
 }
@@ -51,6 +67,62 @@ async function verifyBearerToken(authHeader: string | null, expectedSecret: stri
   return diff === 0;
 }
 
+async function readBoundedRequestJson(
+  request: Request,
+  maxBytes = MAX_CONFIG_BODY_BYTES
+): Promise<Record<string, unknown>> {
+  if (!request.body) {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new ToggCloudHttpError('PAYLOAD_TOO_LARGE', 413, 'İstek gövdesi izin verilen sınırı aşıyor.');
+    }
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      throw new ToggCloudHttpError('INVALID_JSON', 400, 'Geçersiz JSON istek gövdesi.');
+    }
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          throw new ToggCloudHttpError('PAYLOAD_TOO_LARGE', 413, 'İstek gövdesi izin verilen sınırı aşıyor.');
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const parsed = JSON.parse(new TextDecoder('utf-8').decode(combined));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Expected JSON object');
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new ToggCloudHttpError('INVALID_JSON', 400, 'Geçersiz JSON istek gövdesi.');
+  }
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -71,11 +143,30 @@ function parseLatestSnapshot(raw: unknown): VehicleQuickSnapshot | null {
   }
 }
 
-export async function handleFetch(request: Request, env: Env): Promise<Response> {
+function mapConfigErrorStatus(err: ToggCloudHttpError): number {
+  if (err.httpStatus === 400 || err.httpStatus === 401 || err.httpStatus === 404 || err.httpStatus === 413) {
+    return err.httpStatus;
+  }
+  return 502;
+}
+
+export async function handleFetch(
+  request: Request,
+  env: Env,
+  fetchFn?: typeof fetch
+): Promise<Response> {
   const url = new URL(request.url);
 
   if (url.pathname.startsWith('/api/')) {
-    if (request.method !== 'GET') {
+    const isConfigPath = url.pathname === '/api/v1/config';
+    if (isConfigPath) {
+      if (request.method !== 'POST' && request.method !== 'DELETE') {
+        return jsonResponse(
+          { error: 'Bu uç nokta yalnızca POST ve DELETE isteklerini kabul eder.' },
+          405
+        );
+      }
+    } else if (request.method !== 'GET') {
       return jsonResponse(
         { error: 'Bu uç nokta salt okunurdur; yalnızca GET istekleri kabul edilir.' },
         405
@@ -101,6 +192,59 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       );
     }
 
+    if (isConfigPath && request.method === 'POST') {
+      try {
+        const body = await readBoundedRequestJson(request);
+        const vin = typeof body.vin === 'string' ? body.vin : '';
+        const ownerId = typeof body.ownerId === 'string' ? body.ownerId : '';
+        const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken : '';
+        const nowMs = Date.now();
+        const saved = await saveAndVerifyLiveConfig(
+          env.DB,
+          env,
+          { vin, ownerId, refreshToken },
+          nowMs,
+          fetchFn
+        );
+
+        const timeoutMs = Number(env.POLL_TIMEOUT_MS ?? '8000');
+        await runScheduledPollTick(env.DB, saved.provider, {
+          nowMs,
+          timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : 8_000,
+        });
+
+        const poller = await env.DB.prepare(
+          `SELECT driving_state, latest_snapshot_json FROM poller_state WHERE id = ? LIMIT 1`
+        )
+          .bind(saved.sourceKey)
+          .first<{ driving_state: unknown; latest_snapshot_json: unknown }>();
+
+        return jsonResponse({
+          ok: true,
+          configSource: 'app',
+          maskedVin: saved.maskedVin,
+          drivingState: poller ? String(poller.driving_state) : 'UNKNOWN',
+          latestVehicle: poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null,
+        });
+      } catch (err) {
+        if (err instanceof ToggCloudHttpError) {
+          return jsonResponse(
+            { error: err.message, code: err.code },
+            mapConfigErrorStatus(err)
+          );
+        }
+        return jsonResponse(
+          { error: 'Araç bağlantısı doğrulanamadı. Bilgileri kontrol edip tekrar deneyin.' },
+          502
+        );
+      }
+    }
+
+    if (isConfigPath && request.method === 'DELETE') {
+      await clearStoredLiveConfig(env.DB);
+      return jsonResponse({ ok: true });
+    }
+
     if (url.pathname === '/api/v1/trips') {
       const rawLimit = Number(url.searchParams.get('limit') ?? '50');
       const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
@@ -115,15 +259,17 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
 
       const providerKind =
         (env.TELEMETRY_PROVIDER ?? 'synthetic').toLowerCase() === 'live' ? 'live' : 'synthetic';
-      const liveSecrets = inspectLiveSecrets(env);
+      const liveConfig = await inspectLiveConfig(env.DB, env);
       const latestVehicle = poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null;
 
       return jsonResponse({
         trips,
         status: {
           providerKind,
-          liveSecretsConfigured: providerKind === 'live' ? liveSecrets.configured : true,
-          missingSecrets: providerKind === 'live' ? liveSecrets.missingSecrets : [],
+          configSource: providerKind === 'live' ? liveConfig.configSource : 'synthetic',
+          maskedVin: providerKind === 'live' ? liveConfig.maskedVin : null,
+          liveSecretsConfigured: providerKind === 'live' ? liveConfig.configured : true,
+          missingSecrets: providerKind === 'live' ? liveConfig.missingSecrets : [],
           drivingState: poller ? String(poller.driving_state) : 'UNKNOWN',
           nextPollAtMs: poller ? Number(poller.next_poll_at_ms) : null,
           lastVehicleMeasuredAtMs:
@@ -176,11 +322,13 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       }>();
       const providerKind =
         (env.TELEMETRY_PROVIDER ?? 'synthetic').toLowerCase() === 'live' ? 'live' : 'synthetic';
-      const liveSecrets = inspectLiveSecrets(env);
+      const liveConfig = await inspectLiveConfig(env.DB, env);
       return jsonResponse({
         providerKind,
-        liveSecretsConfigured: providerKind === 'live' ? liveSecrets.configured : true,
-        missingSecrets: providerKind === 'live' ? liveSecrets.missingSecrets : [],
+        configSource: providerKind === 'live' ? liveConfig.configSource : 'synthetic',
+        maskedVin: providerKind === 'live' ? liveConfig.maskedVin : null,
+        liveSecretsConfigured: providerKind === 'live' ? liveConfig.configured : true,
+        missingSecrets: providerKind === 'live' ? liveConfig.missingSecrets : [],
         totalTrips: countRow ? Number(countRow.cnt) : 0,
         modelVersion: CONSUMPTION_MODEL_VERSION,
       });
@@ -201,7 +349,7 @@ export async function handleScheduled(
   env: Env,
   providerOverride?: TelemetryProvider
 ): Promise<void> {
-  const provider = providerOverride ?? resolveTelemetryProvider(env);
+  const provider = providerOverride ?? (await resolveTelemetryProviderAsync(env));
   const timeoutMs = Number(env.POLL_TIMEOUT_MS ?? '8000');
   await runScheduledPollTick(env.DB, provider, {
     nowMs: controller.scheduledTime || Date.now(),

@@ -3,8 +3,8 @@ type: object
 cluster: telemetry-cloud
 universe: live
 status: verified
-verified_at: 2026-12-09
-verified_commit: 8f6ae31f
+verified_at: 2026-12-20
+verified_commit: b2365f12
 entity: app/src/main/java/com/togg/companion/data/SecureTokenStorage.java
 description: Togg ID OIDC PKCE auth, EncryptedSharedPreferences session/config store, and SQLite telemetry history
 ---
@@ -20,8 +20,8 @@ Primary Togg ID OIDC PKCE login/refresh pipeline, encrypted preference store for
 
 ## Shape
 
-- `ToggAuthManager` (`app/src/main/java/com/togg/companion/core/ToggAuthManager.java:23`): PKCE verifier/challenge (`:38`, `:48`), `AUTH_ENDPOINT` (`:27`) & `TOKEN_ENDPOINT` (`:28`) on `toggid.togg.cloud`, code exchange (`:77`), and token refresh (`:147`), driven interactively by `ToggLoginActivity` (`app/src/main/java/com/togg/companion/ui/ToggLoginActivity.java:27`).
-- `SecureTokenStorage` (`app/src/main/java/com/togg/companion/data/SecureTokenStorage.java:16`): manages OAuth tokens (`:155-167`), VIN/plate/ownerId (`:173-208`), `routeClientId` (`:85`), ABRP preferences (`:96-111`), active telemetry & last park coordinates (`:245-405`), and home card layout preferences (`:332-355`).
+- `ToggAuthManager` (`app/src/main/java/com/togg/companion/core/ToggAuthManager.java:23`): PKCE verifier/challenge (`:38`, `:48`), `AUTH_ENDPOINT` (`:27`) & `TOKEN_ENDPOINT` (`:28`) on `toggid.togg.cloud`, code exchange (`:77`), and token refresh (`:147`), driven interactively by `ToggLoginActivity` (`app/src/main/java/com/togg/companion/ui/ToggLoginActivity.java`), which also supports `EXTRA_BACKEND_POLLER_ACCOUNT` (`&prompt=login`, returning `RESULT_EXTRA_REFRESH_TOKEN` without overwriting primary `SecureTokenStorage` tokens).
+- `SecureTokenStorage` (`app/src/main/java/com/togg/companion/data/SecureTokenStorage.java`): manages OAuth tokens, VIN/plate/ownerId, `routeClientId`, ABRP preferences, `DEFAULT_TRIP_BACKEND_URL` and trip backend settings, active telemetry & last park coordinates, and home card layout preferences.
 - `TelemetryDatabaseHelper` (`app/src/main/java/com/togg/companion/data/TelemetryDatabaseHelper.java:19`): SQLite table `telemetry_history` (`:24`, `:62`) with `insert` (`:120`), `getLatest` (`:165`), and `getHistory` (`:177`).
 
 ## Connected to

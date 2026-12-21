@@ -78,6 +78,27 @@ public final class SecureTokenStorage {
                     .putString("home_cards_visible", com.togg.companion.core.HomeCardLayout.upgradeVisible(oldOrder, oldVisible))
                     .putBoolean("home_cards_catalog_v3", true).apply();
         }
+        if (!prefs.getBoolean("home_cards_catalog_v4", false)) {
+            String currentOrder = prefs.getString(KEY_HOME_CARDS_ORDER, "");
+            String currentVisible = prefs.getString(KEY_HOME_CARDS_VISIBLE, "");
+            String legacyOrderA = "odometer,battery,drive,tires,climate,location,12v,abrp";
+            String legacyOrderB = "odometer,battery,drive,tires,location,12v,abrp,climate";
+            SharedPreferences.Editor editor = prefs.edit().putBoolean("home_cards_catalog_v4", true);
+            if (currentOrder.isEmpty() || legacyOrderA.equals(currentOrder) || legacyOrderB.equals(currentOrder)) {
+                editor.putString(KEY_HOME_CARDS_ORDER, com.togg.companion.core.HomeCardLayout.DEFAULT_ORDER);
+            }
+            java.util.Set<String> visSet = new java.util.HashSet<>();
+            for (String s : currentVisible.split(",")) {
+                String k = s.trim();
+                if (!k.isEmpty()) visSet.add(k);
+            }
+            java.util.Set<String> allLegacy = new java.util.HashSet<>(
+                    java.util.Arrays.asList("odometer", "battery", "drive", "tires", "climate", "location", "12v", "abrp"));
+            if (currentVisible.isEmpty() || visSet.equals(allLegacy)) {
+                editor.putString(KEY_HOME_CARDS_VISIBLE, com.togg.companion.core.HomeCardLayout.DEFAULT_VISIBLE);
+            }
+            editor.apply();
+        }
         SharedPreferences.Editor cleanup = prefs.edit();
         for (String key : prefs.getAll().keySet()) {
             if (key.startsWith("abrp_route_") || key.equals("abrp_last_dispatched_stop")
@@ -366,6 +387,7 @@ public final class SecureTokenStorage {
     private static final String KEY_HOME_CARDS_ORDER = "home_cards_order";
     private static final String KEY_HOME_CARDS_VISIBLE = "home_cards_visible";
     public static final String DEFAULT_HOME_CARDS = com.togg.companion.core.HomeCardLayout.DEFAULT_ORDER;
+    public static final String DEFAULT_HOME_CARDS_VISIBLE = com.togg.companion.core.HomeCardLayout.DEFAULT_VISIBLE;
 
     public String getHomeCardsOrder() {
         return com.togg.companion.core.HomeCardLayout.order(prefs.getString(KEY_HOME_CARDS_ORDER, DEFAULT_HOME_CARDS));
@@ -376,7 +398,7 @@ public final class SecureTokenStorage {
     }
 
     public String getHomeCardsVisible() {
-        return com.togg.companion.core.HomeCardLayout.visible(prefs.getString(KEY_HOME_CARDS_VISIBLE, DEFAULT_HOME_CARDS));
+        return com.togg.companion.core.HomeCardLayout.visible(prefs.getString(KEY_HOME_CARDS_VISIBLE, DEFAULT_HOME_CARDS_VISIBLE));
     }
 
     public void setHomeCardsVisible(String visible) {

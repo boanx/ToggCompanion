@@ -2,10 +2,14 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 20 Aralık 2026 (v1.4.0)
+## Güncel durum — 21 Aralık 2026 (v1.4.1)
 
-Telefon sürümü **1.4.0** (`versionCode 6`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
+Telefon sürümü **1.4.1** (`versionCode 7`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
 
+- **v1.4.1 Ana Sayfa Kart ve Navigasyon Düzeltmeleri:**
+  - **Kilometre kartı ortalama & eşit yükseklik:** `buildOdometerCompactCard()` ve **Sürüş** sekmesindeki `buildOdometerCard()` içindeki tüm metinler ortalandı (`Gravity.CENTER`, `156dp` yükseklik ve kardeş kartlarla uyumlu iç boşluk).
+  - **Kart sıralama ve görünürlük (`HomeCardLayout`):** `renderHomeCards()` artık kayıtlı kart sırasını ve görünürlüğünü birebir uygular (`DEFAULT_ORDER = "battery,tires,odometer,drive,climate,12v,location,abrp"`, `DEFAULT_VISIBLE = "battery,tires,odometer,drive,climate,12v"`, `home_cards_catalog_v4` geçişi); `location` için hafif özet kartı ve özelleştirme penceresinde koyu `▲/▼` düğmeleri eklendi.
+  - **Kapılar & Anahtar erişimi ve Geri tuşu:** Araç kartına **Lastikler ›** ve **Kapılar & Anahtar ›** hızlı geçiş düğmeleri eklendi; sistem Geri hareketi (`OnBackInvokedCallback` / `onBackPressed`) detay ve ikincil sekmelerden **Araç** ekranına döndürür.
 - **v1.4.0 Sadeleştirilmiş Görsel Arayüz ve Uygulama İçi Bulut Kurulumu:**
   - **Uygulama içi Bulut Yolculuk Kurulumu (`TripHistoryActivity` + `POST/DELETE /api/v1/config`):** `0004_live_vehicle_config.sql` D1 tablosu ve kimlik doğrulamalı Worker uç noktaları sayesinde araç bağlantısı doğrudan uygulamadan yapılabilir (önceden doldurulmuş Worker adresi, `TRIP_API_TOKEN`, VIN ve telefonun ana oturumuyla çakışmayan izole `EXTRA_BACKEND_POLLER_ACCOUNT` Togg ID girişi). Sunucu, bilgileri kaydetmeden önce OAuth + `VehicleInfo` ile doğrular ve dönüşümlü `refresh_token` değerlerini güvenle günceller.
   - **Sadeleştirilmiş 4 sekmeli AMOLED görsel tasarım:** Ana ekran **Araç / İklim / Sürüş / Harita** sekmelerine indirgendi; `BatteryArcGaugeView` (240° SoC/menzil göstergesi), `ClimateDialView` (`16.0–30.0°C` etkileşimli termostat kadranı) ve `VehicleStatusVisualView` (üstten Fastback silüeti, lastik PSI etiketleri ve kapı/bagaj/cam vurguları) eklendi. Detay görünümlerine `"← Araç"` geri düğmeleri eklendi; Ayarlar (`dialog_settings.xml`), `DirectionsPage`, `SmartAccessSetupDialog`, `VehicleRouteDialog`, `OdometerExportActivity` ve yolculuk detay ekranı sade koyu cam tasarıma geçirildi.

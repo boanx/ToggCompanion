@@ -128,6 +128,8 @@ public final class MainActivity extends Activity {
     private TextView[] tabButtons;
     private View[] tabPages;
     private int selectedTabIndex = 0;
+    private android.window.OnBackInvokedCallback homeBackCallback;
+    private boolean homeBackCallbackRegistered = false;
 
     // Page 0: Ana Sayfa
     private LinearLayout homeCardsContainer;
@@ -695,6 +697,7 @@ public final class MainActivity extends Activity {
         if (scrollRoot != null) {
             scrollRoot.smoothScrollTo(0, 0);
         }
+        updateBackNavigationCallback();
     }
 
     private void openNavigationToCar() {
@@ -2133,53 +2136,41 @@ public final class MainActivity extends Activity {
             homeCardsContainer.addView(alertBanner);
         }
 
-        String visible = storage.getHomeCardsVisible();
-        String order = storage.getHomeCardsOrder();
-        Set<String> visibleSet = new HashSet<>();
-        for (String s : visible.split(",")) {
-            String k = s.trim();
-            if (!k.isEmpty()) visibleSet.add(k);
-        }
-
-        // Visual hero battery arc gauge at top of Araç screen
-        if (visibleSet.contains(CARD_BATTERY)) {
-            homeCardsContainer.addView(buildVisualBatteryHeroCard(t));
-        }
-
-        // Visual top-down car silhouette + 4 tire PSI pills + lock/door/window state
-        if (visibleSet.contains(CARD_TIRES)) {
-            homeCardsContainer.addView(buildVisualCarCard(t));
-        }
-
-        // Remaining cards in clean 2-column grid (skipping duplicates & noisy location WebView on Home)
-        List<String> gridKeys = new ArrayList<>();
-        for (String s : order.split(",")) {
-            String k = s.trim();
-            if (k.isEmpty() || CARD_BATTERY.equals(k) || CARD_TIRES.equals(k)
-                    || CARD_CONTROLS.equals(k) || "abrp".equals(k) || "location".equals(k)) {
-                continue;
-            }
-            if (visibleSet.contains(k) && !gridKeys.contains(k)) {
-                gridKeys.add(k);
-            }
-        }
-
         android.content.res.Configuration config = getResources().getConfiguration();
         int columns = config.screenWidthDp >= 360 && config.fontScale <= 1.25f ? 2 : 1;
-        for (int i = 0; i < gridKeys.size(); i += columns) {
+        List<List<String>> rows = com.togg.companion.core.HomeCardLayout.rows(
+                storage.getHomeCardsOrder(), storage.getHomeCardsVisible(), columns);
+        for (List<String> keys : rows) {
+            if (keys.size() == 1 && com.togg.companion.core.HomeCardLayout.fullWidth(keys.get(0))) {
+                String key = keys.get(0);
+                View fullCard;
+                if (CARD_BATTERY.equals(key)) {
+                    fullCard = buildVisualBatteryHeroCard(t);
+                } else if (CARD_TIRES.equals(key)) {
+                    fullCard = buildVisualCarCard(t);
+                } else if (CARD_LOCATION.equals(key)) {
+                    fullCard = buildCompactLocationCard(t);
+                } else if ("abrp".equals(key)) {
+                    fullCard = buildAbrpCard(t);
+                } else {
+                    continue;
+                }
+                homeCardsContainer.addView(fullCard);
+                continue;
+            }
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-            int end = Math.min(gridKeys.size(), i + columns);
-            for (int j = i; j < end; j++) {
-                String key = gridKeys.get(j);
+            row.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            for (int j = 0; j < keys.size(); j++) {
+                String key = keys.get(j);
                 View card = "odometer".equals(key) ? buildOdometerCompactCard(t) : buildHomeCard(key, t);
                 if (card == null) continue;
                 LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 params.bottomMargin = dpToPx(12);
-                if (j > i) params.setMarginStart(dpToPx(6));
-                if (j < end - 1) params.setMarginEnd(dpToPx(6));
+                if (j > 0) params.setMarginStart(dpToPx(6));
+                if (j < keys.size() - 1) params.setMarginEnd(dpToPx(6));
                 row.addView(card, params);
             }
             homeCardsContainer.addView(row);
@@ -2222,21 +2213,109 @@ public final class MainActivity extends Activity {
         card.setLayoutParams(lp);
         card.setClickable(true);
         card.setFocusable(true);
-        card.setOnClickListener(v -> selectTab(
-                (t.isAnyWindowOpen() || t.doorOpenFL || t.doorOpenFR || t.doorOpenRL || t.doorOpenRR || t.trunkOpen)
-                        ? TAB_SECURITY : TAB_TIRES));
+        boolean anyOpen = t.isAnyWindowOpen() || t.doorOpenFL || t.doorOpenFR
+                || t.doorOpenRL || t.doorOpenRR || t.trunkOpen;
+        card.setOnClickListener(v -> selectTab(anyOpen ? TAB_SECURITY : TAB_TIRES));
 
         VehicleStatusVisualView visual = new VehicleStatusVisualView(this);
         visual.setTelemetry(t);
         card.addView(visual, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView tapHint = new TextView(this);
-        tapHint.setText("Lastik ve kapı detayları");
-        tapHint.setTextColor(getColor(R.color.text_muted));
-        tapHint.setTextSize(11f);
-        tapHint.setGravity(Gravity.CENTER);
-        card.addView(tapHint);
+        LinearLayout pillRow = new LinearLayout(this);
+        pillRow.setOrientation(LinearLayout.HORIZONTAL);
+        pillRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dpToPx(8);
+        pillRow.setLayoutParams(rowLp);
+
+        TextView tiresPill = new TextView(this);
+        tiresPill.setText("Lastikler ›");
+        tiresPill.setTextColor(getColor(R.color.accent_togg));
+        tiresPill.setTextSize(12f);
+        tiresPill.setTypeface(null, Typeface.BOLD);
+        tiresPill.setBackgroundResource(R.drawable.badge_pill);
+        tiresPill.setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6));
+        tiresPill.setClickable(true);
+        tiresPill.setFocusable(true);
+        tiresPill.setOnClickListener(v -> selectTab(TAB_TIRES));
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p1.setMarginEnd(dpToPx(8));
+        pillRow.addView(tiresPill, p1);
+
+        TextView securityPill = new TextView(this);
+        securityPill.setText("Kapılar & Anahtar ›");
+        securityPill.setTextColor(getColor(anyOpen ? R.color.status_amber : R.color.accent_togg));
+        securityPill.setTextSize(12f);
+        securityPill.setTypeface(null, Typeface.BOLD);
+        securityPill.setBackgroundResource(R.drawable.badge_pill);
+        securityPill.setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6));
+        securityPill.setClickable(true);
+        securityPill.setFocusable(true);
+        securityPill.setOnClickListener(v -> selectTab(TAB_SECURITY));
+        pillRow.addView(securityPill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        card.addView(pillRow);
+        return card;
+    }
+
+    private View buildCompactLocationCard(VehicleTelemetry t) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        card.setBackgroundResource(R.drawable.card_bg);
+        card.setPadding(dpToPx(16), dpToPx(14), dpToPx(16), dpToPx(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dpToPx(12);
+        card.setLayoutParams(lp);
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> selectTab(TAB_LOCATION));
+
+        TextView caption = new TextView(this);
+        caption.setText("SON KONUM");
+        caption.setTextColor(getColor(R.color.text_secondary));
+        caption.setTextSize(11f);
+        caption.setLetterSpacing(0.12f);
+        caption.setGravity(Gravity.CENTER);
+        caption.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        caption.setPadding(0, 0, 0, dpToPx(6));
+        card.addView(caption);
+
+        String addr = (tvParkAddress != null && tvParkAddress.getText() != null && !tvParkAddress.getText().toString().isEmpty())
+                ? tvParkAddress.getText().toString()
+                : (t.parkAddress != null ? t.parkAddress : storage.getLastAddress());
+        if (addr == null || addr.isEmpty() || addr.contains("belirleniyor")) {
+            addr = storage.getLastAddress();
+        }
+        if (addr == null || addr.isEmpty()) {
+            addr = "Aracın konumu belirleniyor...";
+        }
+        TextView addrTv = new TextView(this);
+        addrTv.setText(addr);
+        addrTv.setTextColor(getColor(R.color.text_primary));
+        addrTv.setTextSize(14f);
+        addrTv.setTypeface(null, Typeface.BOLD);
+        addrTv.setGravity(Gravity.CENTER);
+        addrTv.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeLocationAddressTv = addrTv;
+        card.addView(addrTv);
+
+        TextView durTv = new TextView(this);
+        durTv.setText(tvParkDuration != null ? tvParkDuration.getText() : "Park süresi hesaplanıyor...");
+        durTv.setTextColor(getColor(R.color.status_green));
+        durTv.setTextSize(11.5f);
+        durTv.setGravity(Gravity.CENTER);
+        durTv.setPadding(0, dpToPx(4), 0, 0);
+        durTv.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(durTv);
         return card;
     }
 
@@ -2245,8 +2324,8 @@ public final class MainActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER);
         card.setBackgroundResource(R.drawable.card_bg);
-        card.setPadding(dpToPx(14), dpToPx(16), dpToPx(14), dpToPx(16));
-        card.setMinimumHeight(dpToPx(118));
+        card.setPadding(dpToPx(14), dpToPx(18), dpToPx(14), dpToPx(18));
+        card.setMinimumHeight(dpToPx(156));
         card.setClickable(true);
         card.setFocusable(true);
         card.setOnClickListener(v -> selectTab(TAB_DRIVE));
@@ -2255,16 +2334,49 @@ public final class MainActivity extends Activity {
         caption.setText("KİLOMETRE");
         caption.setTextColor(getColor(R.color.text_secondary));
         caption.setTextSize(11f);
-        caption.setLetterSpacing(0.10f);
+        caption.setLetterSpacing(0.12f);
+        caption.setGravity(Gravity.CENTER);
+        caption.setPadding(0, 0, 0, dpToPx(12));
+        caption.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(caption);
 
+        boolean hasReading = t != null && t.odometerKm > 0 && !storage.isDemoMode() && !storage.isDemoVin();
+        String formattedNum = hasReading
+                ? java.text.NumberFormat.getIntegerInstance(new Locale("tr", "TR")).format(t.odometerKm)
+                : "—";
+
         TextView value = new TextView(this);
-        value.setText(formatVehicleOdometer(t));
+        value.setText(formattedNum);
         value.setTextColor(getColor(R.color.text_primary));
-        value.setTextSize(22f);
+        value.setTextSize(30f);
         value.setTypeface(null, Typeface.BOLD);
-        value.setPadding(0, dpToPx(6), 0, 0);
+        value.setMaxLines(1);
+        value.setGravity(Gravity.CENTER);
+        value.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(value);
+
+        TextView unit = new TextView(this);
+        unit.setText(hasReading ? "km" : "Veri bekleniyor");
+        unit.setTextColor(getColor(hasReading ? R.color.accent_togg : R.color.text_muted));
+        unit.setTextSize(hasReading ? 15f : 14f);
+        unit.setTypeface(null, hasReading ? Typeface.BOLD : Typeface.NORMAL);
+        unit.setPadding(0, dpToPx(4), 0, 0);
+        unit.setGravity(Gravity.CENTER);
+        unit.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(unit);
+
+        TextView sub = new TextView(this);
+        sub.setText("Toplam mesafe");
+        sub.setTextColor(getColor(R.color.text_muted));
+        sub.setTextSize(12f);
+        sub.setPadding(0, dpToPx(4), 0, 0);
+        sub.setGravity(Gravity.CENTER);
+        sub.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(sub);
         return card;
     }
 
@@ -2273,15 +2385,34 @@ public final class MainActivity extends Activity {
         return java.text.NumberFormat.getIntegerInstance(new Locale("tr", "TR")).format(telemetry.odometerKm) + " km";
     }
     private View buildOdometerCard(VehicleTelemetry telemetry) {
-        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
         card.setBackgroundResource(R.drawable.card_bg);
         card.setPadding(dpToPx(18), dpToPx(16), dpToPx(18), dpToPx(16));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = dpToPx(12); card.setLayoutParams(params);
-        TextView title = new TextView(this); title.setText(R.string.total_odometer);
-        title.setTextSize(12); title.setTextColor(getColor(R.color.text_muted)); card.addView(title);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dpToPx(12);
+        card.setLayoutParams(params);
+        TextView title = new TextView(this);
+        title.setText(R.string.total_odometer);
+        title.setTextSize(12);
+        title.setTextColor(getColor(R.color.text_muted));
+        title.setGravity(Gravity.CENTER);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(title);
         String reading = formatVehicleOdometer(telemetry);
-        TextView value = new TextView(this); value.setText(reading); value.setTextSize(28);
-        value.setTextColor(getColor(R.color.text_primary)); value.setTypeface(null, Typeface.BOLD); card.addView(value);
+        TextView value = new TextView(this);
+        value.setText(reading);
+        value.setTextSize(28);
+        value.setTextColor(getColor(R.color.text_primary));
+        value.setTypeface(null, Typeface.BOLD);
+        value.setGravity(Gravity.CENTER);
+        value.setPadding(0, dpToPx(4), 0, 0);
+        value.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(value);
         return card;
     }
 
@@ -2298,13 +2429,24 @@ public final class MainActivity extends Activity {
     private View buildAbrpCard(VehicleTelemetry t) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
         card.setBackgroundResource(R.drawable.card_bg);
         card.setPadding(dpToPx(16), dpToPx(14), dpToPx(16), dpToPx(14));
-        card.setClickable(true); card.setFocusable(true);
-        card.setOnClickListener(v -> showAbrpSettingsDialog());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dpToPx(12);
+        card.setLayoutParams(lp);
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> selectTab(TAB_LOCATION));
         abrpHomeStatus = new TextView(this);
-        abrpHomeStatus.setTextColor(getColor(R.color.text_secondary)); abrpHomeStatus.setTextSize(13);
-        card.addView(abrpHomeStatus); updateAbrpHomeStatus();
+        abrpHomeStatus.setTextColor(getColor(R.color.text_secondary));
+        abrpHomeStatus.setTextSize(13);
+        abrpHomeStatus.setGravity(Gravity.CENTER);
+        abrpHomeStatus.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(abrpHomeStatus);
+        updateAbrpHomeStatus();
         return card;
     }
 
@@ -2325,7 +2467,7 @@ public final class MainActivity extends Activity {
         card.setBackgroundResource(CARD_BATTERY.equals(key) ? R.drawable.card_bg_mint
                 : CARD_DRIVE.equals(key) ? R.drawable.card_bg_blue
                 : CARD_12V.equals(key) ? R.drawable.card_bg_lavender : R.drawable.card_bg);
-        card.setPadding(dpToPx(18), dpToPx(20), dpToPx(18), dpToPx(20));
+        card.setPadding(dpToPx(14), dpToPx(18), dpToPx(14), dpToPx(18));
         card.setGravity(Gravity.CENTER);
         card.setMinimumHeight(dpToPx(156));
         card.setClickable(true);
@@ -2344,6 +2486,8 @@ public final class MainActivity extends Activity {
             caption.setLetterSpacing(0.12f);
             caption.setGravity(Gravity.CENTER);
             caption.setPadding(0, 0, 0, dpToPx(12));
+            caption.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             card.addView(caption);
         }
 
@@ -2984,8 +3128,15 @@ public final class MainActivity extends Activity {
                     Button btnUp = new Button(MainActivity.this);
                     btnUp.setText("▲");
                     btnUp.setTextSize(12);
+                    btnUp.setAllCaps(false);
+                    btnUp.setPadding(0, 0, 0, 0);
+                    btnUp.setBackgroundResource(R.drawable.btn_outline);
+                    btnUp.setTextColor(getColor(R.color.accent_togg));
                     btnUp.setEnabled(index > 0);
-                    btnUp.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(42), dpToPx(38)));
+                    btnUp.setAlpha(index > 0 ? 1f : 0.35f);
+                    LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(dpToPx(42), dpToPx(38));
+                    upLp.setMarginEnd(dpToPx(6));
+                    btnUp.setLayoutParams(upLp);
                     btnUp.setOnClickListener(v -> {
                         if (index > 0) {
                             CardItem prev = items.remove(index - 1);
@@ -2998,7 +3149,12 @@ public final class MainActivity extends Activity {
                     Button btnDown = new Button(MainActivity.this);
                     btnDown.setText("▼");
                     btnDown.setTextSize(12);
+                    btnDown.setAllCaps(false);
+                    btnDown.setPadding(0, 0, 0, 0);
+                    btnDown.setBackgroundResource(R.drawable.btn_outline);
+                    btnDown.setTextColor(getColor(R.color.accent_togg));
                     btnDown.setEnabled(index < items.size() - 1);
+                    btnDown.setAlpha(index < items.size() - 1 ? 1f : 0.35f);
                     btnDown.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(42), dpToPx(38)));
                     btnDown.setOnClickListener(v -> {
                         if (index < items.size() - 1) {
@@ -3034,7 +3190,9 @@ public final class MainActivity extends Activity {
         });
 
         builder.setNeutralButton("Varsayılan", (dialog, which) -> {
-            storage.setHomeCards(SecureTokenStorage.DEFAULT_HOME_CARDS, SecureTokenStorage.DEFAULT_HOME_CARDS);
+            storage.setHomeCards(
+                    com.togg.companion.core.HomeCardLayout.DEFAULT_ORDER,
+                    com.togg.companion.core.HomeCardLayout.DEFAULT_VISIBLE);
             renderHomeCards();
             Toast.makeText(MainActivity.this, "Varsayılan yerleşime sıfırlandı.", Toast.LENGTH_SHORT).show();
         });
@@ -3047,12 +3205,12 @@ public final class MainActivity extends Activity {
         switch (key) {
             case "odometer": return "Toplam Kilometre";
             case "abrp": return "ABRP Senkronizasyonu";
-            case CARD_BATTERY: return "ϟ Yüksek Voltaj Batarya";
-            case CARD_DRIVE: return " Sürüş & Yolculuk";
-            case CARD_TIRES: return " Lastik Basınçları (PSI)";
-            case CARD_LOCATION: return " Son Park Yeri & Konum";
-            case CARD_12V: return " 12V Alçak Gerilim Aküsü";
-            case CARD_CLIMATE: return " Kabin & İklimlendirme";
+            case CARD_BATTERY: return "Yüksek Voltaj Batarya";
+            case CARD_DRIVE: return "Sürüş & Yolculuk";
+            case CARD_TIRES: return "Araç & Lastik Durumu";
+            case CARD_LOCATION: return "Son Park Yeri & Konum";
+            case CARD_12V: return "12V Alçak Gerilim Aküsü";
+            case CARD_CLIMATE: return "Kabin & İklimlendirme";
             default: return null;
         }
     }
@@ -3466,8 +3624,38 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
+    private void updateBackNavigationCallback() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (homeBackCallback == null) {
+            homeBackCallback = () -> selectTab(TAB_HOME);
+        }
+        if (selectedTabIndex != TAB_HOME && !homeBackCallbackRegistered) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, homeBackCallback);
+            homeBackCallbackRegistered = true;
+        } else if (selectedTabIndex == TAB_HOME && homeBackCallbackRegistered) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(homeBackCallback);
+            homeBackCallbackRegistered = false;
+        }
+    }
+
+    @Override
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (selectedTabIndex != TAB_HOME) {
+            selectTab(TAB_HOME);
+            return;
+        }
+        super.onBackPressed();
+    }
+
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && homeBackCallbackRegistered && homeBackCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(homeBackCallback);
+            homeBackCallbackRegistered = false;
+        }
         if (directionsPage != null) directionsPage.close();
         if (smartAccessSetupDialog != null) smartAccessSetupDialog.dismiss();
         bleManager.removeListener(bleListener);

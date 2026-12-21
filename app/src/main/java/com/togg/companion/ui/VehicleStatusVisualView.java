@@ -29,6 +29,7 @@ public final class VehicleStatusVisualView extends View {
     private final Paint psiText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lockText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hoodLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final Path roofPath = new Path();
 
@@ -81,6 +82,9 @@ public final class VehicleStatusVisualView extends View {
         lockText.setTextAlign(Paint.Align.CENTER);
         lockText.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         lockText.setTextSize(11f * d);
+
+        hoodLinePaint.setColor(0x28FFFFFF);
+        hoodLinePaint.setStrokeWidth(1.2f * d);
     }
 
     public void setTelemetry(VehicleTelemetry t) {
@@ -148,11 +152,8 @@ public final class VehicleStatusVisualView extends View {
         canvas.drawRoundRect(rect, 14f * d, 18f * d, glassPaint);
 
         // Subtle hood crest lines
-        Paint hoodLine = new Paint(Paint.ANTI_ALIAS_FLAG);
-        hoodLine.setColor(0x28FFFFFF);
-        hoodLine.setStrokeWidth(1.2f * d);
-        canvas.drawLine(left + 16f * d, top + 12f * d, left + 18f * d, top + 30f * d, hoodLine);
-        canvas.drawLine(right - 16f * d, top + 12f * d, right - 18f * d, top + 30f * d, hoodLine);
+        canvas.drawLine(left + 16f * d, top + 12f * d, left + 18f * d, top + 30f * d, hoodLinePaint);
+        canvas.drawLine(right - 16f * d, top + 12f * d, right - 18f * d, top + 30f * d, hoodLinePaint);
 
         // Open door / trunk amber edge highlights
         if (hasBleStatus) {

@@ -25,4 +25,27 @@ public class HomeCardLayoutTest {
         String order = "tires,location,battery,drive,climate,abrp,12v,odometer";
         assertEquals(flatten(HomeCardLayout.rows(order, HomeCardLayout.DEFAULT_ORDER, 1)), flatten(HomeCardLayout.rows(order, HomeCardLayout.DEFAULT_ORDER, 2)));
     }
+    @Test public void defaultLayoutPacksHeroCardsAndBalancedGridRows() {
+        List<List<String>> rows = HomeCardLayout.rows(HomeCardLayout.DEFAULT_ORDER, HomeCardLayout.DEFAULT_VISIBLE, 2);
+        assertEquals(Arrays.asList(
+                Collections.singletonList("battery"),
+                Collections.singletonList("tires"),
+                Arrays.asList("odometer", "drive"),
+                Arrays.asList("climate", "12v")
+        ), rows);
+    }
+    @Test public void optionalCardsAndReorderedHeroCardsRespectSavedOrder() {
+        List<List<String>> rows = HomeCardLayout.rows(
+                "abrp,tires,location,drive,battery,odometer,climate,12v",
+                "abrp,tires,location,drive,battery,odometer",
+                2);
+        assertEquals(Arrays.asList(
+                Collections.singletonList("abrp"),
+                Collections.singletonList("tires"),
+                Collections.singletonList("location"),
+                Collections.singletonList("drive"),
+                Collections.singletonList("battery"),
+                Collections.singletonList("odometer")
+        ), rows);
+    }
 }

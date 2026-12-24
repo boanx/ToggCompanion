@@ -21,6 +21,8 @@ import com.togg.companion.core.AppLog;
 import com.togg.companion.core.TripEfficiencyRecord;
 import com.togg.companion.data.SecureTokenStorage;
 import com.togg.companion.data.remote.TripBackendApiClient;
+import com.togg.companion.service.DriveWatchSyncJobService;
+import com.togg.companion.widget.ToggAppWidgetProvider;
 
 import java.util.List;
 import java.util.Locale;
@@ -37,11 +39,13 @@ public final class TripHistoryActivity extends Activity {
 
     private TextView tvBackendStatus;
     private LinearLayout listContainer;
+    private Button btnDriveWatch;
     private Button btnRefresh;
     private boolean loading;
     private boolean provisioning;
     private String pendingProvisionVin = "";
     private TripEfficiencyRecord.BackendPollerStatus latestStatus;
+    private final Runnable driveWatchListener = this::updateDriveWatchButton;
 
     @Override
     protected void attachBaseContext(android.content.Context newBase) {
@@ -61,11 +65,26 @@ public final class TripHistoryActivity extends Activity {
         client = new TripBackendApiClient(storage);
 
         setContentView(buildRootLayout());
+        DriveWatchSyncJobService.addListener(driveWatchListener);
+        updateDriveWatchButton();
         if (storage.hasTripBackendConfig()) {
             refreshTrips();
         } else {
             renderInlineSetupCard(null);
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        DriveWatchSyncJobService.removeListener(driveWatchListener);
+        super.onDestroy();
+    }
+
+    private void updateDriveWatchButton() {
+        if (btnDriveWatch == null || storage == null) return;
+        boolean active = storage.isDriveWatchActiveNow();
+        btnDriveWatch.setText(active ? "Aktif · 1dk" : "Sürüş Aktif");
+        btnDriveWatch.setTextColor(getColor(active ? R.color.status_green : R.color.accent_togg));
     }
 
     private View buildRootLayout() {
@@ -119,14 +138,34 @@ public final class TripHistoryActivity extends Activity {
         tvBackendStatus = new TextView(this);
         tvBackendStatus.setText("Kurulum bekleniyor");
         tvBackendStatus.setTextColor(getColor(R.color.accent_togg));
-        tvBackendStatus.setTextSize(12.5f);
+        tvBackendStatus.setTextSize(12f);
         tvBackendStatus.setTypeface(null, Typeface.BOLD);
         statusRow.addView(tvBackendStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        btnDriveWatch = styledOutlineButton("Sürüş Aktif", R.color.accent_togg);
+        btnDriveWatch.setTextSize(11f);
+        btnDriveWatch.setOnClickListener(v -> {
+            if (!storage.hasTripBackendConfig()) {
+                Toast.makeText(this, "Önce bulut kurulumunu tamamlayın.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            boolean nextActive = !storage.isDriveWatchActiveNow();
+            storage.setDriveWatchState(
+                    nextActive ? System.currentTimeMillis() + 30 * 60_000L : 0L,
+                    nextActive ? "manual" : ""
+            );
+            updateDriveWatchButton();
+            ToggAppWidgetProvider.updateAllWidgets(this);
+            DriveWatchSyncJobService.enqueue(this, nextActive, "manual");
+        });
+        LinearLayout.LayoutParams dwLp = new LinearLayout.LayoutParams(dp(90), dp(34));
+        dwLp.setMarginEnd(dp(6));
+        statusRow.addView(btnDriveWatch, dwLp);
+
         btnRefresh = styledOutlineButton("Yenile", R.color.text_primary);
-        btnRefresh.setTextSize(11.5f);
+        btnRefresh.setTextSize(11f);
         btnRefresh.setOnClickListener(v -> refreshTrips());
-        statusRow.addView(btnRefresh, new LinearLayout.LayoutParams(dp(74), dp(34)));
+        statusRow.addView(btnRefresh, new LinearLayout.LayoutParams(dp(66), dp(34)));
 
         outer.addView(statusRow);
 
@@ -346,6 +385,25 @@ public final class TripHistoryActivity extends Activity {
                     loading = false;
                     btnRefresh.setEnabled(true);
                     latestStatus = payload.status;
+                    if (payload.status.driveWatch != null) {
+                        storage.setDriveWatchState(
+                                payload.status.driveWatch.active ? payload.status.driveWatch.untilMs : 0L,
+                                payload.status.driveWatch.active ? payload.status.driveWatch.source : ""
+                        );
+                    }
+                    if (payload.status.abrp != null) {
+                        storage.setCloudAbrpCachedStatus(
+                                payload.status.abrp.enabled,
+                                payload.status.abrp.hasToken,
+                                payload.status.abrp.maskedToken,
+                                payload.status.abrp.capacityKwh,
+                                payload.status.abrp.lastSentAtMs,
+                                payload.status.abrp.lastError
+                        );
+                    }
+                    updateDriveWatchButton();
+                    ToggAppWidgetProvider.updateAllWidgets(TripHistoryActivity.this);
+                    DriveWatchSyncJobService.notifyListenersOnMainThread();
                     tvBackendStatus.setText(payload.status.formatSummaryTr()
                             + (payload.trips.isEmpty() ? "" : " · " + payload.trips.size() + " kayıt"));
                     renderTripList(payload.trips, payload.status);

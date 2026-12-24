@@ -194,20 +194,23 @@ public final class ToggAppWidgetProvider extends AppWidgetProvider {
         }
         views.setViewVisibility(R.id.widget_expanded_section, expanded ? View.VISIBLE : View.GONE);
 
-        boolean abrpActive = storage.isAbrpEnabled() && com.togg.companion.service.AbrpSyncService.isRunning();
-        views.setTextViewText(R.id.widget_abrp_toggle, "ABRP Senkronizasyonu");
-        views.setInt(R.id.widget_abrp_toggle, "setBackgroundResource", abrpActive ? R.drawable.bg_widget_abrp_active : R.drawable.bg_widget_abrp_inactive);
-        views.setTextColor(R.id.widget_abrp_toggle, abrpActive ? 0xFF071A13 : 0xFFADB8C4);
-        views.setContentDescription(R.id.widget_abrp_toggle, abrpActive ? "ABRP Senkronizasyonu aktif. Kapatmak için dokunun." : "ABRP Senkronizasyonu deaktif. Açmak için dokunun.");
-        boolean configured = storage.hasValidToken() && !storage.isDemoMode() && !storage.isDemoVin() && !storage.getAbrpToken().isEmpty();
+        boolean driveWatchActive = storage.isDriveWatchActiveNow();
+        views.setTextViewText(R.id.widget_abrp_toggle, driveWatchActive ? "Sürüş Aktif · 1 dk" : "Sürüş Aktif");
+        views.setInt(R.id.widget_abrp_toggle, "setBackgroundResource", driveWatchActive ? R.drawable.bg_widget_abrp_active : R.drawable.bg_widget_abrp_inactive);
+        views.setTextColor(R.id.widget_abrp_toggle, driveWatchActive ? 0xFF071A13 : 0xFFADB8C4);
+        views.setContentDescription(R.id.widget_abrp_toggle, driveWatchActive
+                ? "Sürüş Aktif açık (1 dakikalık bulut akışı). Kapatmak için dokunun."
+                : "Sürüş Aktif kapalı. 1 dakikalık bulut veri akışını başlatmak için dokunun.");
+        boolean configured = storage.hasTripBackendConfig();
         PendingIntent abrpToggle;
-        if (configured || abrpActive) {
+        if (configured || driveWatchActive) {
             abrpToggle = PendingIntent.getBroadcast(context, id + 30000,
                     new Intent(context, AbrpWidgetToggleReceiver.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         } else {
             abrpToggle = PendingIntent.getActivity(context, id + 30000,
-                    new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            .putExtra(MainActivity.EXTRA_DIRECTIONS, true), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    new Intent(context, com.togg.companion.ui.TripHistoryActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         }
         views.setOnClickPendingIntent(R.id.widget_abrp_toggle, abrpToggle);
         views.setViewVisibility(R.id.widget_abrp_row, minHeight >= 250 ? View.VISIBLE : View.GONE);

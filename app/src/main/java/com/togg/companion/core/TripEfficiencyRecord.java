@@ -292,6 +292,41 @@ public final class TripEfficiencyRecord {
         }
     }
 
+    public static final class DriveWatchInfo {
+        public final boolean active;
+        public final long untilMs;
+        public final String source;
+        public final long effectivePollIntervalMs;
+
+        public DriveWatchInfo(boolean active, long untilMs, String source, long effectivePollIntervalMs) {
+            this.active = active;
+            this.untilMs = Math.max(0L, untilMs);
+            this.source = source != null ? source : "";
+            this.effectivePollIntervalMs = Math.max(0L, effectivePollIntervalMs);
+        }
+    }
+
+    public static final class AbrpCloudInfo {
+        public final boolean enabled;
+        public final boolean hasToken;
+        public final String maskedToken;
+        public final double capacityKwh;
+        public final long lastSentAtMs;
+        public final String lastStatus;
+        public final String lastError;
+
+        public AbrpCloudInfo(boolean enabled, boolean hasToken, String maskedToken, double capacityKwh,
+                             long lastSentAtMs, String lastStatus, String lastError) {
+            this.enabled = enabled;
+            this.hasToken = hasToken;
+            this.maskedToken = maskedToken != null ? maskedToken : "";
+            this.capacityKwh = Double.isFinite(capacityKwh) && capacityKwh > 0 ? capacityKwh : 88.5;
+            this.lastSentAtMs = Math.max(0L, lastSentAtMs);
+            this.lastStatus = lastStatus != null ? lastStatus : "";
+            this.lastError = lastError != null ? lastError : "";
+        }
+    }
+
     public static final class BackendPollerStatus {
         public final String providerKind;
         public final String configSource;
@@ -303,6 +338,8 @@ public final class TripEfficiencyRecord {
         public final List<String> missingSecrets;
         public final String lastErrorCode;
         public final LatestVehicleSnapshot latestVehicle;
+        public final DriveWatchInfo driveWatch;
+        public final AbrpCloudInfo abrp;
 
         public BackendPollerStatus(String providerKind, String drivingState,
                                    long lastVehicleMeasuredAtMs, String modelVersion) {
@@ -323,13 +360,22 @@ public final class TripEfficiencyRecord {
                                    boolean liveSecretsConfigured, List<String> missingSecrets,
                                    String lastErrorCode, LatestVehicleSnapshot latestVehicle) {
             this(providerKind, "", "", drivingState, lastVehicleMeasuredAtMs, modelVersion,
-                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle);
+                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle, null, null);
         }
 
         public BackendPollerStatus(String providerKind, String configSource, String maskedVin,
                                    String drivingState, long lastVehicleMeasuredAtMs, String modelVersion,
                                    boolean liveSecretsConfigured, List<String> missingSecrets,
                                    String lastErrorCode, LatestVehicleSnapshot latestVehicle) {
+            this(providerKind, configSource, maskedVin, drivingState, lastVehicleMeasuredAtMs, modelVersion,
+                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle, null, null);
+        }
+
+        public BackendPollerStatus(String providerKind, String configSource, String maskedVin,
+                                   String drivingState, long lastVehicleMeasuredAtMs, String modelVersion,
+                                   boolean liveSecretsConfigured, List<String> missingSecrets,
+                                   String lastErrorCode, LatestVehicleSnapshot latestVehicle,
+                                   DriveWatchInfo driveWatch, AbrpCloudInfo abrp) {
             this.providerKind = providerKind != null ? providerKind : "synthetic";
             this.configSource = configSource != null ? configSource : "";
             this.maskedVin = maskedVin != null ? maskedVin : "";
@@ -342,6 +388,8 @@ public final class TripEfficiencyRecord {
                     : Collections.emptyList();
             this.lastErrorCode = lastErrorCode != null ? lastErrorCode : "";
             this.latestVehicle = latestVehicle;
+            this.driveWatch = driveWatch;
+            this.abrp = abrp;
         }
 
         public String formatSummaryTr() {
@@ -357,8 +405,22 @@ public final class TripEfficiencyRecord {
             if ("TOGG_VEHICLE_NOT_FOUND".equals(lastErrorCode)) {
                 return "Şasi numarası hesapta bulunamadı";
             }
-            String stateTr = "DRIVING".equals(drivingState) ? "Sürüşte"
-                    : "PARKED".equals(drivingState) ? "Park Halinde" : "Beklemede";
+            String stateTr;
+            if ("DRIVING".equals(drivingState)) {
+                stateTr = "Sürüşte";
+            } else if ("PARKED".equals(drivingState)) {
+                if (driveWatch != null && driveWatch.active) {
+                    stateTr = "bluetooth".equals(driveWatch.source)
+                            ? "Sürüş Aktif (BT · 1 dk)"
+                            : "Sürüş Aktif (1 dk)";
+                } else if (latestVehicle != null && Boolean.TRUE.equals(latestVehicle.isCharging)) {
+                    stateTr = "Şarjda (1 dk)";
+                } else {
+                    stateTr = "Park Halinde";
+                }
+            } else {
+                stateTr = "Beklemede";
+            }
             String srcTr = "live".equalsIgnoreCase(providerKind) ? "Canlı" : "Test";
             String vinSuffix = maskedVin.isEmpty() ? "" : " · " + maskedVin;
             return srcTr + " · " + stateTr + vinSuffix;
@@ -385,6 +447,59 @@ public final class TripEfficiencyRecord {
         }
     }
 
+    public static DriveWatchInfo parseDriveWatchObject(JSONObject obj) {
+        if (obj == null) return null;
+        return new DriveWatchInfo(
+                obj.optBoolean("active", false),
+                optLongOrZero(obj, "untilMs"),
+                optNonNullString(obj, "source"),
+                optLongOrZero(obj, "effectivePollIntervalMs")
+        );
+    }
+
+    public static AbrpCloudInfo parseAbrpObject(JSONObject obj) {
+        if (obj == null) return null;
+        return new AbrpCloudInfo(
+                obj.optBoolean("enabled", false),
+                obj.optBoolean("hasToken", false),
+                optNonNullString(obj, "maskedToken"),
+                optFiniteDouble(obj, "capacityKwh"),
+                optLongOrZero(obj, "lastSentAtMs"),
+                optNonNullString(obj, "lastStatus"),
+                optNonNullString(obj, "lastError")
+        );
+    }
+
+    public static BackendPollerStatus parseStatusObject(JSONObject st) {
+        if (st == null) {
+            return new BackendPollerStatus("synthetic", "UNKNOWN", 0L, "");
+        }
+        List<String> missing = new ArrayList<>();
+        JSONArray missingArr = st.optJSONArray("missingSecrets");
+        if (missingArr != null) {
+            for (int i = 0; i < missingArr.length(); i++) {
+                String name = missingArr.optString(i, "").trim();
+                if (!name.isEmpty()) missing.add(name);
+            }
+        }
+        LatestVehicleSnapshot latest = parseLatestVehicleSnapshot(st.optJSONObject("latestVehicle"));
+        DriveWatchInfo driveWatch = parseDriveWatchObject(st.optJSONObject("driveWatch"));
+        AbrpCloudInfo abrp = parseAbrpObject(st.optJSONObject("abrp"));
+        return new BackendPollerStatus(
+                st.optString("providerKind", "synthetic"),
+                optNonNullString(st, "configSource"),
+                optNonNullString(st, "maskedVin"),
+                st.optString("drivingState", "UNKNOWN"),
+                optLongOrZero(st, "lastVehicleMeasuredAtMs"),
+                st.optString("modelVersion", ""),
+                st.optBoolean("liveSecretsConfigured", true),
+                missing,
+                optNonNullString(st, "lastErrorCode"),
+                latest,
+                driveWatch,
+                abrp);
+    }
+
     public static TripListPayload parseTripsPayload(String jsonBody) throws JSONException {
         JSONObject root = new JSONObject(jsonBody);
         JSONArray arr = root.optJSONArray("trips");
@@ -397,32 +512,7 @@ public final class TripEfficiencyRecord {
                 }
             }
         }
-        JSONObject st = root.optJSONObject("status");
-        BackendPollerStatus status;
-        if (st != null) {
-            List<String> missing = new ArrayList<>();
-            JSONArray missingArr = st.optJSONArray("missingSecrets");
-            if (missingArr != null) {
-                for (int i = 0; i < missingArr.length(); i++) {
-                    String name = missingArr.optString(i, "").trim();
-                    if (!name.isEmpty()) missing.add(name);
-                }
-            }
-            LatestVehicleSnapshot latest = parseLatestVehicleSnapshot(st.optJSONObject("latestVehicle"));
-            status = new BackendPollerStatus(
-                    st.optString("providerKind", "synthetic"),
-                    optNonNullString(st, "configSource"),
-                    optNonNullString(st, "maskedVin"),
-                    st.optString("drivingState", "UNKNOWN"),
-                    optLongOrZero(st, "lastVehicleMeasuredAtMs"),
-                    st.optString("modelVersion", ""),
-                    st.optBoolean("liveSecretsConfigured", true),
-                    missing,
-                    optNonNullString(st, "lastErrorCode"),
-                    latest);
-        } else {
-            status = new BackendPollerStatus("synthetic", "UNKNOWN", 0L, "");
-        }
+        BackendPollerStatus status = parseStatusObject(root.optJSONObject("status"));
         return new TripListPayload(list, status);
     }
 

@@ -2,7 +2,7 @@
 # Processes
 
 - [auth-and-telemetry-refresh](auth-and-telemetry-refresh.md) - OIDC Bearer authorization/refresh, TVA VehicleInfo + gRPC climate fetch, TelemetryParser normalization, and multi-surface persistence (verified)
-- [background-exports](background-exports.md) - User-toggled 1-min ABRP foreground telemetry push and persisted SAF single-JSON odometer export (verified)
+- [background-exports](background-exports.md) - One-shot "Sürüş Aktif" / Car Bluetooth watch-mode sync job (8206) and persisted SAF single-JSON odometer export (8204/8205) (verified)
 - [ble-smart-access-command](ble-smart-access-command.md) - Owner/guest certificate provisioning, TRANSPORT_LE GATT discovery, signed SAM session handshake, and command verification (verified)
 - [direct-route-transfer](direct-route-transfer.md) - Google Maps link/address resolution into multi-stop GezPoint and TVA Companions DELETE-POST-GET route verification (verified)
 - [wearable-sync](wearable-sync.md) - Bidirectional Google Wearable Data Layer telemetry/key sync and watch-to-phone refresh/command relay (verified)

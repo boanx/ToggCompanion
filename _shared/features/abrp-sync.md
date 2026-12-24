@@ -1,12 +1,24 @@
 ---
 type: reference
-description: "User-toggled 1-minute foreground ABRP live telemetry push and masked AppLog sharing"
+description: "Cloud Cloudflare Worker ABRP live telemetry push (v1.5.0), Sürüş Aktif / Car Bluetooth 1-minute watch mode, and historical phone service notes"
 status: verified
 ---
 
 # ABRP senkronizasyonu
 
-## Güncel paket — 2 Kasım 2026, Yol Tarifi sekmesi + widget ABRP
+## Güncel mimari — 24 Aralık 2026 (v1.5.0, Bulut ABRP + "Sürüş Aktif")
+
+ABRP telemetri gönderimi (`https://api.iternio.com/1/tlm/send`) telefon ön plan servisinden Cloudflare Worker arka ucuna taşındı (`0006_cloud_abrp_and_drive_watch.sql`, `backend/src/integrations/abrp-sender.ts`):
+
+- **Bulut ABRP uç noktaları:** `POST /api/v1/abrp`, `DELETE /api/v1/abrp` ve `POST /api/v1/abrp/send-now` (`TRIP_API_TOKEN` Bearer). `abrp_config` tablosu tek satır olarak yapılandırmayı ve son gönderim durumunu (`last_sent_vehicle_measured_at_ms`, `last_sent_at_ms`, `last_status`, `last_error`) tutar; maskeli anahtar dışında token dışarı sızmaz.
+- **Yük kuralları & hata izolasyonu:** `buildAbrpTlmPayload()` `0`/`null` odometreyi dışlar, tüketimde yalnızca `tripCounters.myTrip` (**Yolculuğum**) kullanır, `soe` ve negatif şarj `power` değerini hesaplar, `ext_temp` güvenli biçimde atlanır. Yalnız taze ve `vehicleMeasuredAtMs` ilerlemiş ölçümler gönderilir (manuel `"Şimdi Gönder"` hariç); ABRP hataları Togg yoklamasını durdurmaz.
+- **Emekli telefon bileşenleri:** `AbrpSyncService`, `AbrpSyncEngine`, `AbrpClient`, `AbrpActivity` ve `AbrpClientTest` silindi; `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` ve `WAKE_LOCK` izinleri `AndroidManifest.xml`'den kaldırıldı. `BootCompletedReceiver` eski `8201`/`8202` işlerini iptal etmeye devam eder.
+- **"Sürüş Aktif" (1 dk yoklama) ve Araç Bluetooth:** Web Paneli, **Harita** (`DirectionsPage`), **Sürüşler** (`TripHistoryActivity`), ana sayfa kartı / hızlı komutu ve ana ekran widget'ındaki **"ABRP Senkronizasyonu"** düğmeleri **"Sürüş Aktif"** (`POST /api/v1/drive-watch`) ile değiştirildi. `DriveWatchSyncJobService` (`JOB_ID = 8206`) değişikliği sunucuya iletir. `CarBluetoothConnectionReceiver` yalnızca kullanıcının **Harita → Araç Bluetooth Cihazı Seç** penceresinde açıkça seçtiği eşleşmiş `MAC` adresini (`BLUETOOTH_CONNECT` izniyle) dinler; sezgisel isim eşleştirme yoktur.
+- **Temel değişmez kural:** `fast_poll_until_ms` yalnızca park dışı yoklama aralığını `5 dk → 1 dk` indirir; odometre artmadıkça `driving_state = 'DRIVING'` kaydı yapılmaz. Manuel izleme `DRIVING → PARKED` onayında, 30 dk hareketsizlikte veya kapatıldığında otomatik `5 dk` aralığına döner. Bluetooth bağlantısı kopsa bile aktif manuel izleme ezilmez.
+
+> Aşağıdaki bölümler v1.5.0 öncesi telefon ön plan servisine ait tarihsel kayıtlardır.
+
+## Tarihsel paket — 2 Kasım 2026, Yol Tarifi sekmesi + widget ABRP
 
 Kullanıcının açık paketle isteğiyle son kaynaklar telefon APK'sına alındı: **BUILD SUCCESSFUL in8s**, **114test/0hata**, lint **0hata/327uyarı**, apksigner v2imzası doğrulandı. `outputs/ToggCompanion-current-debug.apk`, 4140095bayt, SHA256 `96f6d9c41737dd75920ee6b0e58e60c4c66825d791562c167f03da5df81b4ee6`. Bu paket diğerlerinin yanındaki **Yol Tarifi** sekmesini, aynı sayfadaki ABRP senkronizasyon/ayarlarını ve manuel rota aktarımını; genişletilmiş widgetta aydınlık aktif/koyu deaktif ABRP aç/kapat düğmesini içerir.
 

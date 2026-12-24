@@ -69,7 +69,7 @@ import com.togg.companion.data.TelemetryDatabaseHelper;
 import com.togg.companion.data.remote.TvaApiClient;
 import com.togg.companion.data.remote.TvaClimateGrpcClient;
 import com.togg.companion.core.AppLog;
-import com.togg.companion.service.AbrpSyncService;
+import com.togg.companion.service.DriveWatchSyncJobService;
 import com.togg.companion.wearable.WearSyncManager;
 import com.togg.companion.widget.ToggAppWidgetProvider;
 
@@ -376,11 +376,38 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private final Runnable driveWatchUiListener = () -> {
+        updateAbrpHomeStatus();
+        if (directionsPage != null) directionsPage.render();
+    };
+
     @Override
     protected void onResume() {
         super.onResume();
-        AbrpSyncService.cancelLegacyJobs(this);
-        if (storage != null && storage.isAbrpEnabled() && !AbrpSyncService.isRunning()) AbrpSyncService.start(this);
+        DriveWatchSyncJobService.addListener(driveWatchUiListener);
+        if (storage != null) {
+            storage.setAbrpEnabled(false);
+            if (!storage.isDriveWatchActiveNow()) {
+                storage.setDriveWatchState(0L, "");
+            }
+            String selectedMac = storage.getCarBtWatchAddress();
+            if (!selectedMac.isEmpty() && storage.hasTripBackendConfig() && bleManager != null
+                    && bleManager.hasConnectPermission()) {
+                for (BluetoothDevice device : bleManager.getAllPairedDevices()) {
+                    try {
+                        String addr = device.getAddress();
+                        if (addr != null && selectedMac.equalsIgnoreCase(addr.trim())
+                                && bleManager.isDeviceConnected(device)
+                                && !storage.isDriveWatchActiveNow()) {
+                            storage.setDriveWatchState(System.currentTimeMillis() + 45 * 60_000L, "bluetooth");
+                            DriveWatchSyncJobService.enqueue(this, true, "bluetooth");
+                            break;
+                        }
+                    } catch (SecurityException ignored) {
+                    }
+                }
+            }
+        }
         abrpUiHandler.removeCallbacks(abrpUiTick); abrpUiHandler.post(abrpUiTick);
         renderDigitalKeyCard();
     }
@@ -744,14 +771,15 @@ public final class MainActivity extends Activity {
             showQuickActionsEditorDialog();
             return true;
         });
-        String[] keys = {"lock", "trunk", "climate", "route", "locate"};
-        String[] labels = {"Kap\u0131 Kilidi", "Bagaj", "Klima", "Rota Aktar", "Konum"};
+        String[] keys = {"lock", "trunk", "climate", "route", "locate", "drive_active"};
+        String[] labels = {"Kap\u0131 Kilidi", "Bagaj", "Klima", "Rota Aktar", "Konum", "S\u00fcr\u00fc\u015f Aktif"};
         int[] icons = {
                 R.drawable.ic_lock_glass,
                 R.drawable.ic_trunk_glass,
                 R.drawable.ic_climate_glass,
                 R.drawable.ic_route_glass,
-                R.drawable.ic_locate_glass
+                R.drawable.ic_locate_glass,
+                R.drawable.ic_drive_active_glass
         };
         String[] actions = storage.getQuickActionsOrder().split(",");
         List<Integer> enabledIndices = new ArrayList<>();
@@ -849,11 +877,30 @@ public final class MainActivity extends Activity {
             case "locate": openNavigationToCar(); break;
             case "route": showSendToGezDialog(null); break;
             case "climate": toggleClimate(); break;
+            case "drive_active": toggleDriveWatchFromUi(); break;
             case "defrost": toggleDefrost(); break;
             case "headlights": case "drive_mode":
                 Toast.makeText(this, "Bu araç kontrolü henüz etkin değil.", Toast.LENGTH_SHORT).show(); break;
             default: Toast.makeText(this, "Desteklenmeyen araç işlemi.", Toast.LENGTH_SHORT).show(); break;
         }
+    }
+
+    private void toggleDriveWatchFromUi() {
+        if (!storage.hasTripBackendConfig()) {
+            Toast.makeText(this, "Önce Bulut Yolculuk Kurulumunu tamamlayın.", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(this, TripHistoryActivity.class));
+            return;
+        }
+        boolean nextActive = !storage.isDriveWatchActiveNow();
+        storage.setDriveWatchState(
+                nextActive ? System.currentTimeMillis() + 30 * 60_000L : 0L,
+                nextActive ? "manual" : ""
+        );
+        updateAbrpHomeStatus();
+        if (directionsPage != null) directionsPage.render();
+        ToggAppWidgetProvider.updateAllWidgets(this);
+        DriveWatchSyncJobService.enqueue(this, nextActive, "manual");
+        Toast.makeText(this, nextActive ? "Sürüş Aktif · 1 dk veri akışı başlatıldı" : "Sürüş Aktif kapatıldı", Toast.LENGTH_SHORT).show();
     }
 
     static class ActionItem {
@@ -876,6 +923,7 @@ public final class MainActivity extends Activity {
         nameMap.put("climate", "Uzaktan Klima");
         nameMap.put("route", "Rota Aktar");
         nameMap.put("locate", "Aracımın Konumu");
+        nameMap.put("drive_active", "Sürüş Aktif");
 
         Set<String> enabledSet = new HashSet<>();
         List<ActionItem> items = new ArrayList<>();
@@ -2423,8 +2471,18 @@ public final class MainActivity extends Activity {
     };
     private void updateAbrpHomeStatus() {
         if (abrpHomeStatus == null) return;
-        boolean active = storage.isAbrpEnabled() && AbrpSyncService.isRunning();
-        abrpHomeStatus.setText("ABRP: " + (active ? "Aktif" : "Kapalı"));
+        boolean active = storage.isDriveWatchActiveNow();
+        String source = storage.getDriveWatchSource();
+        if (active) {
+            boolean isBt = "bluetooth".equals(source);
+            abrpHomeStatus.setText(isBt
+                    ? "Sürüş Aktif · Bluetooth (1 dk Akış)"
+                    : "Sürüş Aktif · 1 dk Bulut Akışı");
+            abrpHomeStatus.setTextColor(getColor(isBt ? R.color.accent_togg : R.color.status_green));
+        } else {
+            abrpHomeStatus.setText("Sürüş Aktif: Kapalı · 5 dk Park Modu");
+            abrpHomeStatus.setTextColor(getColor(R.color.text_secondary));
+        }
     }
     private View buildAbrpCard(VehicleTelemetry t) {
         LinearLayout card = new LinearLayout(this);
@@ -2438,10 +2496,11 @@ public final class MainActivity extends Activity {
         card.setLayoutParams(lp);
         card.setClickable(true);
         card.setFocusable(true);
-        card.setOnClickListener(v -> selectTab(TAB_LOCATION));
+        card.setOnClickListener(v -> toggleDriveWatchFromUi());
         abrpHomeStatus = new TextView(this);
         abrpHomeStatus.setTextColor(getColor(R.color.text_secondary));
         abrpHomeStatus.setTextSize(13);
+        abrpHomeStatus.setTypeface(null, Typeface.BOLD);
         abrpHomeStatus.setGravity(Gravity.CENTER);
         abrpHomeStatus.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -3204,7 +3263,7 @@ public final class MainActivity extends Activity {
     private String getCardDisplayName(String key) {
         switch (key) {
             case "odometer": return "Toplam Kilometre";
-            case "abrp": return "ABRP Senkronizasyonu";
+            case "abrp": return "Sürüş Aktif";
             case CARD_BATTERY: return "Yüksek Voltaj Batarya";
             case CARD_DRIVE: return "Sürüş & Yolculuk";
             case CARD_TIRES: return "Araç & Lastik Durumu";
@@ -3374,7 +3433,7 @@ public final class MainActivity extends Activity {
 
         if (btnToggLogout != null) {
             btnToggLogout.setOnClickListener(v -> {
-                AbrpSyncService.stop(this);
+                // Cloud ABRP and trip polling use an isolated server session; local logout leaves cloud intact.
                 storage.clearTokens();
                 storage.setDemoMode(true);
                 hasLiveClimateReadback = false;
@@ -3619,6 +3678,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        DriveWatchSyncJobService.removeListener(driveWatchUiListener);
         ToggAppWidgetProvider.updateAllWidgets(this);
         abrpUiHandler.removeCallbacks(abrpUiTick);
         super.onPause();

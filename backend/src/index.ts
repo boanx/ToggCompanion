@@ -1,4 +1,4 @@
-import type { Env, TelemetryProvider, VehicleQuickSnapshot } from './types.ts';
+import type { DriveWatchSource, Env, TelemetryProvider, TelemetrySample, VehicleQuickSnapshot } from './types.ts';
 import { D1SyntheticTelemetryProvider } from './providers/synthetic-fixtures.ts';
 import {
   LiveToggCloudTelemetryProvider,
@@ -8,14 +8,23 @@ import {
   saveAndVerifyLiveConfig,
 } from './providers/live-telemetry-provider.ts';
 import {
+  clearAbrpConfig,
+  inspectAbrpStatus,
+  maybePushSampleToAbrp,
+  saveAbrpConfig,
+} from './integrations/abrp-sender.ts';
+import {
+  computeDriveWatchStatus,
   getCalibrationDistributionForTrip,
   getStoredTripById,
   listStoredTrips,
   runScheduledPollTick,
+  setDriveWatchMode,
 } from './polling/polling-engine.ts';
 import { CONSUMPTION_MODEL_VERSION } from './model/consumption-model.ts';
 
 const MAX_CONFIG_BODY_BYTES = 16_384;
+const MANUAL_POLL_COOLDOWN_MS = 15_000;
 
 export interface ScheduledController {
   scheduledTime: number;
@@ -150,6 +159,35 @@ function mapConfigErrorStatus(err: ToggCloudHttpError): number {
   return 502;
 }
 
+function snapshotToSample(snap: VehicleQuickSnapshot): TelemetrySample {
+  return {
+    vehicleMeasuredAtMs: snap.vehicleMeasuredAtMs,
+    powerState: snap.drivingState === 'DRIVING' ? 'DRIVING' : 'PARKED',
+    isReadyToDrive: null,
+    speedKmh: null,
+    odometerKm: snap.odometerKm,
+    latitude: snap.latitude,
+    longitude: snap.longitude,
+    batterySoc: snap.batterySoc,
+    batterySocRaw: snap.batterySocRaw ?? snap.batterySoc,
+    batteryCapacityKwh: snap.batteryCapacityKwh ?? null,
+    batteryEnergyKwh: snap.batteryEnergyKwh ?? null,
+    estimatedRangeKm: snap.estimatedRangeKm,
+    isCharging: snap.isCharging,
+    chargePowerKw: snap.chargePowerKw,
+    lowVoltageSoc: snap.lowVoltageSoc,
+    isLocked: snap.isLocked,
+    outsideTempC: snap.outsideTempC,
+    cabinTempC: snap.cabinTempC,
+    setpointTempC: null,
+    hvacActive: null,
+    hvacAuto: null,
+    fanSpeed: null,
+    lastCompletedTrip: null,
+    tripCounters: snap.tripCounters ?? null,
+  };
+}
+
 export async function handleFetch(
   request: Request,
   env: Env,
@@ -159,10 +197,21 @@ export async function handleFetch(
 
   if (url.pathname.startsWith('/api/')) {
     const isConfigPath = url.pathname === '/api/v1/config';
-    if (isConfigPath) {
+    const isAbrpPath = url.pathname === '/api/v1/abrp';
+    const isDriveWatchPath = url.pathname === '/api/v1/drive-watch';
+    const isAbrpSendNowPath = url.pathname === '/api/v1/abrp/send-now';
+
+    if (isConfigPath || isAbrpPath) {
       if (request.method !== 'POST' && request.method !== 'DELETE') {
         return jsonResponse(
           { error: 'Bu uç nokta yalnızca POST ve DELETE isteklerini kabul eder.' },
+          405
+        );
+      }
+    } else if (isDriveWatchPath || isAbrpSendNowPath) {
+      if (request.method !== 'POST') {
+        return jsonResponse(
+          { error: 'Bu uç nokta yalnızca POST isteklerini kabul eder.' },
           405
         );
       }
@@ -192,6 +241,9 @@ export async function handleFetch(
       );
     }
 
+    const timeoutMs = Number(env.POLL_TIMEOUT_MS ?? '8000');
+    const boundedTimeoutMs = Number.isFinite(timeoutMs) ? timeoutMs : 8_000;
+
     if (isConfigPath && request.method === 'POST') {
       try {
         const body = await readBoundedRequestJson(request);
@@ -207,10 +259,11 @@ export async function handleFetch(
           fetchFn
         );
 
-        const timeoutMs = Number(env.POLL_TIMEOUT_MS ?? '8000');
         await runScheduledPollTick(env.DB, saved.provider, {
           nowMs,
-          timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : 8_000,
+          timeoutMs: boundedTimeoutMs,
+          env,
+          fetchFn,
         });
 
         const poller = await env.DB.prepare(
@@ -245,22 +298,190 @@ export async function handleFetch(
       return jsonResponse({ ok: true });
     }
 
+    if (isDriveWatchPath && request.method === 'POST') {
+      try {
+        const body = await readBoundedRequestJson(request);
+        if (typeof body.active !== 'boolean') {
+          return jsonResponse({ error: 'active alanı boolean olmalıdır.' }, 400);
+        }
+        const source: DriveWatchSource = body.source === 'bluetooth' ? 'bluetooth' : 'manual';
+        const nowMs = Date.now();
+        const provider = await resolveTelemetryProviderAsync(env, fetchFn);
+
+        const prevRow = await env.DB.prepare(
+          `SELECT last_attempt_at_ms FROM poller_state WHERE id = ? LIMIT 1`
+        )
+          .bind(provider.sourceKey)
+          .first<{ last_attempt_at_ms: number | null }>();
+        const prevAttemptMs =
+          prevRow && prevRow.last_attempt_at_ms !== null && prevRow.last_attempt_at_ms !== undefined
+            ? Number(prevRow.last_attempt_at_ms)
+            : null;
+
+        await setDriveWatchMode(env.DB, provider.sourceKey, body.active, source, nowMs);
+
+        if (body.active && (prevAttemptMs === null || nowMs - prevAttemptMs >= MANUAL_POLL_COOLDOWN_MS)) {
+          await runScheduledPollTick(env.DB, provider, {
+            nowMs,
+            timeoutMs: boundedTimeoutMs,
+            env,
+            fetchFn,
+          });
+        }
+
+        const poller = await env.DB.prepare(
+          `SELECT * FROM poller_state WHERE id = ? LIMIT 1`
+        )
+          .bind(provider.sourceKey)
+          .first<Record<string, unknown>>();
+        const latestVehicle = poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null;
+        const driveWatch = computeDriveWatchStatus(poller, latestVehicle, nowMs);
+        const abrp = await inspectAbrpStatus(env.DB, env);
+
+        return jsonResponse({
+          ok: true,
+          drivingState: poller ? String(poller.driving_state) : 'UNKNOWN',
+          nextPollAtMs: poller ? Number(poller.next_poll_at_ms) : null,
+          driveWatch,
+          abrp,
+          latestVehicle,
+        });
+      } catch (err) {
+        if (err instanceof ToggCloudHttpError) {
+          return jsonResponse(
+            { error: err.message, code: err.code },
+            mapConfigErrorStatus(err)
+          );
+        }
+        return jsonResponse({ error: 'Sürüş Aktif durumu güncellenemedi.' }, 502);
+      }
+    }
+
+    if (isAbrpPath && request.method === 'POST') {
+      try {
+        const body = await readBoundedRequestJson(request);
+        const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+        const token = typeof body.token === 'string' ? body.token : undefined;
+        const capacityKwh =
+          typeof body.capacityKwh === 'number' && Number.isFinite(body.capacityKwh)
+            ? body.capacityKwh
+            : undefined;
+        const abrp = await saveAbrpConfig(
+          env.DB,
+          env,
+          { enabled, token, capacityKwh },
+          Date.now()
+        );
+        return jsonResponse({ ok: true, abrp });
+      } catch (err) {
+        if (err instanceof ToggCloudHttpError) {
+          return jsonResponse(
+            { error: err.message, code: err.code },
+            mapConfigErrorStatus(err)
+          );
+        }
+        return jsonResponse({ error: 'Bulut ABRP ayarları kaydedilemedi.' }, 502);
+      }
+    }
+
+    if (isAbrpPath && request.method === 'DELETE') {
+      await clearAbrpConfig(env.DB);
+      return jsonResponse({ ok: true, abrp: await inspectAbrpStatus(env.DB, env) });
+    }
+
+    if (isAbrpSendNowPath && request.method === 'POST') {
+      try {
+        const nowMs = Date.now();
+        const currentAbrp = await inspectAbrpStatus(env.DB, env);
+        if (!currentAbrp.hasToken) {
+          return jsonResponse(
+            { error: 'Önce ABRP bağlantı anahtarını kaydedin.', code: 'ABRP_TOKEN_MISSING' },
+            400
+          );
+        }
+
+        const provider = await resolveTelemetryProviderAsync(env, fetchFn);
+        const existing = await env.DB.prepare(
+          `SELECT last_success_receipt_at_ms, latest_snapshot_json FROM poller_state WHERE id = ? LIMIT 1`
+        )
+          .bind(provider.sourceKey)
+          .first<{ last_success_receipt_at_ms: number | null; latest_snapshot_json: unknown }>();
+        const lastReceiptMs =
+          existing && existing.last_success_receipt_at_ms !== null && existing.last_success_receipt_at_ms !== undefined
+            ? Number(existing.last_success_receipt_at_ms)
+            : null;
+        const existingSnap = existing ? parseLatestSnapshot(existing.latest_snapshot_json) : null;
+
+        if (!existingSnap || lastReceiptMs === null || nowMs - lastReceiptMs >= MANUAL_POLL_COOLDOWN_MS) {
+          await env.DB.prepare(
+            `UPDATE poller_state SET next_poll_at_ms = 0 WHERE id = ?`
+          )
+            .bind(provider.sourceKey)
+            .run();
+          await runScheduledPollTick(env.DB, provider, {
+            nowMs,
+            timeoutMs: boundedTimeoutMs,
+            env,
+            fetchFn,
+          });
+        }
+
+        const poller = await env.DB.prepare(
+          `SELECT latest_snapshot_json FROM poller_state WHERE id = ? LIMIT 1`
+        )
+          .bind(provider.sourceKey)
+          .first<{ latest_snapshot_json: unknown }>();
+        const latestVehicle = poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null;
+        if (!latestVehicle) {
+          return jsonResponse(
+            { error: 'Henüz gönderilecek araç verisi yok.', abrp: await inspectAbrpStatus(env.DB, env) },
+            502
+          );
+        }
+
+        const pushRes = await maybePushSampleToAbrp(
+          env.DB,
+          env,
+          snapshotToSample(latestVehicle),
+          { nowMs, force: true, fetchFn }
+        );
+        if (!pushRes.pushed) {
+          return jsonResponse(
+            {
+              error: 'ABRP gönderimi başarısız oldu.',
+              abrp: pushRes.status,
+              latestVehicle,
+            },
+            502
+          );
+        }
+        return jsonResponse({ ok: true, abrp: pushRes.status, latestVehicle });
+      } catch (err) {
+        if (err instanceof ToggCloudHttpError) {
+          return jsonResponse(
+            { error: err.message, code: err.code },
+            mapConfigErrorStatus(err)
+          );
+        }
+        return jsonResponse({ error: 'ABRP gönderimi sırasında hata oluştu.' }, 502);
+      }
+    }
+
     if (url.pathname === '/api/v1/trips') {
       const rawLimit = Number(url.searchParams.get('limit') ?? '50');
       const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
+      const nowMs = Date.now();
       const trips = await listStoredTrips(env.DB, limit);
       const poller = await env.DB.prepare(
-        `SELECT id, driving_state, next_poll_at_ms, last_vehicle_measured_at_ms,
-                last_success_receipt_at_ms, consecutive_failures, last_error_code,
-                latest_snapshot_json
-         FROM poller_state
-         ORDER BY updated_at_ms DESC LIMIT 1`
+        `SELECT * FROM poller_state ORDER BY updated_at_ms DESC LIMIT 1`
       ).first<Record<string, unknown>>();
 
       const providerKind =
         (env.TELEMETRY_PROVIDER ?? 'synthetic').toLowerCase() === 'live' ? 'live' : 'synthetic';
       const liveConfig = await inspectLiveConfig(env.DB, env);
       const latestVehicle = poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null;
+      const driveWatch = computeDriveWatchStatus(poller, latestVehicle, nowMs);
+      const abrp = await inspectAbrpStatus(env.DB, env);
 
       return jsonResponse({
         trips,
@@ -284,6 +505,8 @@ export async function handleFetch(
           lastErrorCode: poller && poller.last_error_code !== null ? String(poller.last_error_code) : null,
           modelVersion: CONSUMPTION_MODEL_VERSION,
           latestVehicle,
+          driveWatch,
+          abrp,
         },
       });
     }
@@ -317,20 +540,31 @@ export async function handleFetch(
     }
 
     if (url.pathname === '/api/v1/status') {
+      const nowMs = Date.now();
       const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM trips').first<{
         cnt: number;
       }>();
+      const poller = await env.DB.prepare(
+        `SELECT * FROM poller_state ORDER BY updated_at_ms DESC LIMIT 1`
+      ).first<Record<string, unknown>>();
+      const latestVehicle = poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null;
       const providerKind =
         (env.TELEMETRY_PROVIDER ?? 'synthetic').toLowerCase() === 'live' ? 'live' : 'synthetic';
       const liveConfig = await inspectLiveConfig(env.DB, env);
+      const driveWatch = computeDriveWatchStatus(poller, latestVehicle, nowMs);
+      const abrp = await inspectAbrpStatus(env.DB, env);
       return jsonResponse({
         providerKind,
         configSource: providerKind === 'live' ? liveConfig.configSource : 'synthetic',
         maskedVin: providerKind === 'live' ? liveConfig.maskedVin : null,
         liveSecretsConfigured: providerKind === 'live' ? liveConfig.configured : true,
         missingSecrets: providerKind === 'live' ? liveConfig.missingSecrets : [],
+        drivingState: poller ? String(poller.driving_state) : 'UNKNOWN',
+        nextPollAtMs: poller ? Number(poller.next_poll_at_ms) : null,
         totalTrips: countRow ? Number(countRow.cnt) : 0,
         modelVersion: CONSUMPTION_MODEL_VERSION,
+        driveWatch,
+        abrp,
       });
     }
 
@@ -347,13 +581,16 @@ export async function handleFetch(
 export async function handleScheduled(
   controller: ScheduledController,
   env: Env,
-  providerOverride?: TelemetryProvider
+  providerOverride?: TelemetryProvider,
+  fetchFn?: typeof fetch
 ): Promise<void> {
-  const provider = providerOverride ?? (await resolveTelemetryProviderAsync(env));
+  const provider = providerOverride ?? (await resolveTelemetryProviderAsync(env, fetchFn));
   const timeoutMs = Number(env.POLL_TIMEOUT_MS ?? '8000');
   await runScheduledPollTick(env.DB, provider, {
     nowMs: controller.scheduledTime || Date.now(),
     timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : 8_000,
+    env,
+    fetchFn,
   });
 }
 

@@ -3,8 +3,8 @@ type: object
 cluster: telemetry-cloud
 universe: live
 status: verified
-verified_at: 2026-12-09
-verified_commit: 8f6ae31f
+verified_at: 2026-12-24
+verified_commit: v1.5.0
 entity: app/src/main/java/com/togg/companion/core/VehicleTelemetry.java
 description: Immutable vehicle snapshot model plus strict ChargingInfo and DriveMode domain rules
 ---
@@ -42,7 +42,7 @@ Immutable vehicle state snapshot (`VehicleTelemetry`) paired with strict chargin
 |---|---|
 | `TelemetryParser` & `VehicleBleManager` | Creates or derives updated immutable `VehicleTelemetry` instances |
 | `TelemetryDatabaseHelper` & `SecureTokenStorage` | Persists and reloads latest snapshot across app/widget/job restarts |
-| `MainActivity`, `ToggAppWidgetProvider`, `WearSyncManager`, `AbrpClient`, `OdometerExportJobService` | Reads fields for display and external sync |
+| `MainActivity`, `ToggAppWidgetProvider`, `WearSyncManager`, `OdometerExportJobService` | Reads fields for display and external sync |
 
 ## See
 

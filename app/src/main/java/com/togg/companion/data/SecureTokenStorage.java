@@ -516,6 +516,94 @@ public final class SecureTokenStorage {
     }
 
     public boolean hasTripBackendConfig() {
-        return !getTripBackendUrl().isEmpty() && getTripBackendToken().length() >= 12;
+        return getTripBackendToken().length() >= 12
+                && (!getTripBackendUrl().isEmpty() || !DEFAULT_TRIP_BACKEND_URL.isEmpty());
+    }
+
+    private static final String KEY_DRIVE_WATCH_UNTIL_MS = "drive_watch_until_ms";
+    private static final String KEY_DRIVE_WATCH_SOURCE = "drive_watch_source";
+    private static final String KEY_CAR_BT_WATCH_ADDRESS = "car_bt_watch_address";
+    private static final String KEY_CAR_BT_WATCH_NAME = "car_bt_watch_name";
+    private static final String KEY_CLOUD_ABRP_ENABLED = "cloud_abrp_enabled";
+    private static final String KEY_CLOUD_ABRP_HAS_TOKEN = "cloud_abrp_has_token";
+    private static final String KEY_CLOUD_ABRP_MASKED_TOKEN = "cloud_abrp_masked_token";
+    private static final String KEY_CLOUD_ABRP_LAST_SENT_MS = "cloud_abrp_last_sent_ms";
+    private static final String KEY_CLOUD_ABRP_LAST_ERROR = "cloud_abrp_last_error";
+
+    public long getDriveWatchUntilMs() {
+        return prefs.getLong(KEY_DRIVE_WATCH_UNTIL_MS, 0L);
+    }
+
+    public String getDriveWatchSource() {
+        String s = prefs.getString(KEY_DRIVE_WATCH_SOURCE, "");
+        return s != null ? s.trim() : "";
+    }
+
+    public boolean isDriveWatchActiveNow() {
+        return getDriveWatchUntilMs() > System.currentTimeMillis();
+    }
+
+    public void setDriveWatchState(long untilMs, String source) {
+        String cleanSource = ("manual".equals(source) || "bluetooth".equals(source)) && untilMs > 0L
+                ? source : "";
+        prefs.edit()
+                .putLong(KEY_DRIVE_WATCH_UNTIL_MS, Math.max(0L, untilMs))
+                .putString(KEY_DRIVE_WATCH_SOURCE, cleanSource)
+                .apply();
+    }
+
+    public String getCarBtWatchAddress() {
+        String addr = prefs.getString(KEY_CAR_BT_WATCH_ADDRESS, "");
+        return addr != null ? addr.trim().toUpperCase(java.util.Locale.ROOT) : "";
+    }
+
+    public String getCarBtWatchName() {
+        String name = prefs.getString(KEY_CAR_BT_WATCH_NAME, "");
+        return name != null ? name.trim() : "";
+    }
+
+    public void setCarBtWatchDevice(String address, String name) {
+        String cleanAddr = address == null ? "" : address.trim().toUpperCase(java.util.Locale.ROOT);
+        String cleanName = cleanAddr.isEmpty() || name == null ? "" : name.trim();
+        prefs.edit()
+                .putString(KEY_CAR_BT_WATCH_ADDRESS, cleanAddr)
+                .putString(KEY_CAR_BT_WATCH_NAME, cleanName)
+                .apply();
+    }
+
+    public boolean isCloudAbrpEnabled() {
+        return prefs.getBoolean(KEY_CLOUD_ABRP_ENABLED, false);
+    }
+
+    public boolean hasCloudAbrpToken() {
+        return prefs.getBoolean(KEY_CLOUD_ABRP_HAS_TOKEN, false);
+    }
+
+    public String getCloudAbrpMaskedToken() {
+        String s = prefs.getString(KEY_CLOUD_ABRP_MASKED_TOKEN, "");
+        return s != null ? s.trim() : "";
+    }
+
+    public long getCloudAbrpLastSentMs() {
+        return prefs.getLong(KEY_CLOUD_ABRP_LAST_SENT_MS, 0L);
+    }
+
+    public String getCloudAbrpLastError() {
+        String s = prefs.getString(KEY_CLOUD_ABRP_LAST_ERROR, "");
+        return s != null ? s.trim() : "";
+    }
+
+    public void setCloudAbrpCachedStatus(boolean enabled, boolean hasToken, String maskedToken,
+                                         double capacityKwh, long lastSentMs, String lastError) {
+        SharedPreferences.Editor ed = prefs.edit()
+                .putBoolean(KEY_CLOUD_ABRP_ENABLED, enabled)
+                .putBoolean(KEY_CLOUD_ABRP_HAS_TOKEN, hasToken)
+                .putString(KEY_CLOUD_ABRP_MASKED_TOKEN, maskedToken != null ? maskedToken.trim() : "")
+                .putLong(KEY_CLOUD_ABRP_LAST_SENT_MS, Math.max(0L, lastSentMs))
+                .putString(KEY_CLOUD_ABRP_LAST_ERROR, lastError != null ? lastError.trim() : "");
+        if (Double.isFinite(capacityKwh) && capacityKwh >= 20.0 && capacityKwh <= 200.0) {
+            ed.putLong(KEY_ABRP_CAPACITY, Double.doubleToLongBits(capacityKwh));
+        }
+        ed.apply();
     }
 }

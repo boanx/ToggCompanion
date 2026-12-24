@@ -22,6 +22,7 @@ const migrationFiles = [
   join(backendRoot, 'migrations', '0003_live_vehicle_snapshot.sql'),
   join(backendRoot, 'migrations', '0004_live_vehicle_config.sql'),
   join(backendRoot, 'migrations', '0005_live_trip_tracking.sql'),
+  join(backendRoot, 'migrations', '0006_cloud_abrp_and_drive_watch.sql'),
 ];
 
 function loadDevToken(): string {

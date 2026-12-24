@@ -54,21 +54,21 @@ Trumore yönlendirmesinde kullanılan bağlantılar:
 
 ## 3. Kaçınılacak Anti-Pattern'ler
 
-1. **Classic Bluetooth medya bağlantısını BLE Smart Access sanmak:** `ACTION_ACL_CONNECTED` A2DP/HFP eşleşmesidir. `connectGatt()` çağrısını `TRANSPORT_LE` ile yapın ve servis/characteristic/oturum doğrulamasını ayırın.
+1. **Classic Bluetooth medya bağlantısını BLE Smart Access sanmak:** `ACTION_ACL_CONNECTED` A2DP/HFP eşleşmesidir (`CarBluetoothConnectionReceiver` yalnızca kullanıcının açıkça seçtiği eşleşmiş MAC adresi için `"Sürüş Aktif"` bulut yoklama aralığını `5 dk → 1 dk` indirir, hiçbir zaman BLE Smart Access kanıtı veya sürüş kaydı değildir). `connectGatt()` çağrısını `TRANSPORT_LE` ile yapın ve servis/characteristic/oturum doğrulamasını ayırın.
 2. **Navigasyon veya konumu BLE ile göndermeye çalışmak:** Smart Access GATT karakteristiği navigasyon API'si değildir; hedefler Togg Cloud üzerinden iletilir.
 3. **Trumore önizleme sayfasını doğrudan araç aktarımı sanmak:** Intent'in açılması hedefin araca ulaştığını kanıtlamaz; bulut sonucu ile uygulama açılışını ayrı raporlayın.
 4. **Bulut HTTP 2xx yanıtını fiziksel araç ekranı kanıtı saymak:** Sunucu kabulü (`ACCEPTED`) veya geri okuma (`VERIFIED`) ile aracın ekranında görünmesini kullanıcı mesajlarında ayırın.
 5. **Her HTTP 401'de sonsuz token yenileme döngüsüne girmek:** Token süresi dolumu ile VIN/araç erişim izni reddini ayırın; tek yenileme sınırı uygulayın.
 6. **Örnek/demo değerleri gerçek veri gibi göstermek:** Eksik sürüş modu (`UNKNOWN`), bilinmeyen şarj gücü (`-1`), bilinmeyen araç konumu (`0,0`) veya henüz ilk telemetriyi almamış saat ekranı için sahte varsayılan değer (`Comfort`, `11 kW`, örnek koordinat veya örnek odometre) üretmeyin.
 
-## 4. ABRP Canlı Telemetri Senkronizasyonu
+## 4. Bulut ABRP Canlı Telemetri Senkronizasyonu ve "Sürüş Aktif"
 
-ABRP entegrasyonu kullanıcı tarafından Yol Tarifi sayfasından veya widget üzerinden açılıp kapatılan **1 dakikalık ön plan (`dataSync` foreground service) canlı telemetri gönderimi** olarak çalışır (`AbrpSyncService` → `AbrpSyncEngine` → `AbrpClient`, `https://api.iternio.com/1/tlm/send`):
+ABRP gönderimi v1.5.0 itibarıyla telefon ön plan servisinden çıkarılıp **Cloudflare Worker arka ucuna** (`backend/src/integrations/abrp-sender.ts`, `https://api.iternio.com/1/tlm/send`) taşınmıştır:
 
-- Yalnız yeni ve canlı (`isLive`) TVA yanıtı gönderilir; önbellek veya demo verisi ABRP'ye iletilmez.
-- Tüketim değeri yalnızca **Yolculuğum (`myTrip.avgConsumption`)** kaydı geçerli ve pozitifse eklenir.
-- Android 15+ arka plan `dataSync` kotasıyla uyumlu olarak oturum en fazla 6 saat sürer.
-- Eski otomatik ABRP rota izleme ve araca otomatik rota gönderme özelliği kaldırılmıştır. Güncel sözleşme: [abrp-sync.md](../features/abrp-sync.md).
+- Yalnız taze ve `vehicleMeasuredAtMs` ilerlemiş canlı araç ölçümleri gönderilir (manuel `"Şimdi Gönder"` hariç); ABRP hataları Togg yoklamasını durdurmaz.
+- Tüketim değeri yalnızca **Yolculuğum (`tripCounters.myTrip.avgConsumption`)** kaydı geçerli ve pozitifse eklenir; `0`/`null` odometre gönderilmez.
+- **"Sürüş Aktif"** (`POST /api/v1/drive-watch`, manuel 30 dk / açıkça seçilen eşleşmiş Araç Bluetooth MAC adresiyle 45 dk) yalnızca park dışı yoklama aralığını `5 dk → 1 dk` indirir; odometre artmadıkça `driving_state = 'DRIVING'` kaydı yapmaz.
+- Eski telefon ön plan servisi (`AbrpSyncService`) ve otomatik ABRP rota gönderimi kaldırılmıştır. Güncel sözleşme: [abrp-sync.md](../features/abrp-sync.md).
 
 ## 5. Konum, Saat Eşitlemesi ve Devre Dışı Kontroller
 

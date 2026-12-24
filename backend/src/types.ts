@@ -40,6 +40,29 @@ export interface Env {
   TOGG_USERNAME?: string;
   TOGG_PASSWORD?: string;
   TOGG_API_ENDPOINT?: string;
+  ABRP_API_KEY?: string;
+  ABRP_TOKEN?: string;
+  ABRP_CAPACITY_KWH?: string;
+}
+
+export type DriveWatchSource = 'manual' | 'bluetooth';
+
+export interface DriveWatchStatus {
+  active: boolean;
+  untilMs: number | null;
+  source: DriveWatchSource | null;
+  effectivePollIntervalMs: number;
+}
+
+export interface AbrpPublicStatus {
+  enabled: boolean;
+  hasToken: boolean;
+  maskedToken: string | null;
+  capacityKwh: number;
+  lastSentAtMs: number | null;
+  lastSentVehicleMeasuredAtMs: number | null;
+  lastStatus: string | null;
+  lastError: string | null;
 }
 
 export type RawVehiclePowerState =

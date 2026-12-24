@@ -31,6 +31,7 @@ const migrationPaths = [
   join(__dirname, '..', 'migrations', '0003_live_vehicle_snapshot.sql'),
   join(__dirname, '..', 'migrations', '0004_live_vehicle_config.sql'),
   join(__dirname, '..', 'migrations', '0005_live_trip_tracking.sql'),
+  join(__dirname, '..', 'migrations', '0006_cloud_abrp_and_drive_watch.sql'),
 ];
 
 function createMigratedDb(): LocalSqliteD1Database {

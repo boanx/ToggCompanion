@@ -163,6 +163,125 @@ public final class TripBackendApiClient {
         }, "togg-trip-config-clear").start();
     }
 
+    public static final class DriveWatchResponse {
+        public final boolean active;
+        public final long untilMs;
+        public final String source;
+        public final String drivingState;
+        public final TripEfficiencyRecord.AbrpCloudInfo abrp;
+
+        public DriveWatchResponse(boolean active, long untilMs, String source, String drivingState,
+                                  TripEfficiencyRecord.AbrpCloudInfo abrp) {
+            this.active = active;
+            this.untilMs = untilMs;
+            this.source = source != null ? source : "";
+            this.drivingState = drivingState != null ? drivingState : "UNKNOWN";
+            this.abrp = abrp;
+        }
+    }
+
+    public interface DriveWatchCallback {
+        void onSuccess(DriveWatchResponse response);
+        void onError(String message);
+    }
+
+    public interface AbrpActionCallback {
+        void onSuccess(TripEfficiencyRecord.AbrpCloudInfo abrp);
+        void onError(String message);
+    }
+
+    private String resolveBaseUrl() {
+        String saved = storage.getTripBackendUrl();
+        if (saved.isEmpty()) saved = SecureTokenStorage.DEFAULT_TRIP_BACKEND_URL;
+        return normalizeAndValidateBaseUrl(saved);
+    }
+
+    public DriveWatchResponse setDriveWatchSync(boolean active, String source) throws Exception {
+        String baseUrl = resolveBaseUrl();
+        String token = requireApiToken(storage.getTripBackendToken());
+        String cleanSource = "bluetooth".equals(source) ? "bluetooth" : "manual";
+        JSONObject payload = new JSONObject();
+        payload.put("active", active);
+        payload.put("source", cleanSource);
+        String body = executeConfigRequest(baseUrl + "/api/v1/drive-watch", "POST", token, payload.toString());
+        JSONObject root = new JSONObject(body);
+        TripEfficiencyRecord.DriveWatchInfo dw = TripEfficiencyRecord.parseDriveWatchObject(root.optJSONObject("driveWatch"));
+        TripEfficiencyRecord.AbrpCloudInfo abrp = TripEfficiencyRecord.parseAbrpObject(root.optJSONObject("abrp"));
+        boolean resActive = dw != null && dw.active;
+        long resUntil = dw != null ? dw.untilMs : 0L;
+        String resSource = dw != null ? dw.source : "";
+        storage.setDriveWatchState(resActive ? resUntil : 0L, resActive ? resSource : "");
+        if (abrp != null) {
+            storage.setCloudAbrpCachedStatus(abrp.enabled, abrp.hasToken, abrp.maskedToken,
+                    abrp.capacityKwh, abrp.lastSentAtMs, abrp.lastError);
+        }
+        return new DriveWatchResponse(resActive, resUntil, resSource, root.optString("drivingState", "UNKNOWN"), abrp);
+    }
+
+    public void setDriveWatch(boolean active, String source, DriveWatchCallback callback) {
+        new Thread(() -> {
+            try {
+                DriveWatchResponse res = setDriveWatchSync(active, source);
+                if (callback != null) callback.onSuccess(res);
+            } catch (IllegalArgumentException | ApiException err) {
+                if (callback != null) callback.onError(err.getMessage());
+            } catch (Exception err) {
+                if (callback != null) callback.onError("Sürüş Aktif güncellenemedi. Bağlantıyı kontrol edin.");
+            }
+        }, "togg-drive-watch").start();
+    }
+
+    public void saveCloudAbrpConfig(boolean enabled, String tokenOrEmptyToKeep, double capacityKwh,
+                                    AbrpActionCallback callback) {
+        new Thread(() -> {
+            try {
+                String baseUrl = resolveBaseUrl();
+                String apiToken = requireApiToken(storage.getTripBackendToken());
+                JSONObject payload = new JSONObject();
+                payload.put("enabled", enabled);
+                if (tokenOrEmptyToKeep != null && !tokenOrEmptyToKeep.trim().isEmpty()) {
+                    payload.put("token", tokenOrEmptyToKeep.trim());
+                }
+                if (Double.isFinite(capacityKwh) && capacityKwh >= 20.0 && capacityKwh <= 200.0) {
+                    payload.put("capacityKwh", capacityKwh);
+                }
+                String body = executeConfigRequest(baseUrl + "/api/v1/abrp", "POST", apiToken, payload.toString());
+                JSONObject root = new JSONObject(body);
+                TripEfficiencyRecord.AbrpCloudInfo abrp = TripEfficiencyRecord.parseAbrpObject(root.optJSONObject("abrp"));
+                if (abrp != null) {
+                    storage.setCloudAbrpCachedStatus(abrp.enabled, abrp.hasToken, abrp.maskedToken,
+                            abrp.capacityKwh, abrp.lastSentAtMs, abrp.lastError);
+                }
+                if (callback != null) callback.onSuccess(abrp);
+            } catch (IllegalArgumentException | ApiException err) {
+                if (callback != null) callback.onError(err.getMessage());
+            } catch (Exception err) {
+                if (callback != null) callback.onError("Bulut ABRP ayarları kaydedilemedi.");
+            }
+        }, "togg-abrp-config").start();
+    }
+
+    public void sendCloudAbrpNow(AbrpActionCallback callback) {
+        new Thread(() -> {
+            try {
+                String baseUrl = resolveBaseUrl();
+                String apiToken = requireApiToken(storage.getTripBackendToken());
+                String body = executeConfigRequest(baseUrl + "/api/v1/abrp/send-now", "POST", apiToken, "{}");
+                JSONObject root = new JSONObject(body);
+                TripEfficiencyRecord.AbrpCloudInfo abrp = TripEfficiencyRecord.parseAbrpObject(root.optJSONObject("abrp"));
+                if (abrp != null) {
+                    storage.setCloudAbrpCachedStatus(abrp.enabled, abrp.hasToken, abrp.maskedToken,
+                            abrp.capacityKwh, abrp.lastSentAtMs, abrp.lastError);
+                }
+                if (callback != null) callback.onSuccess(abrp);
+            } catch (IllegalArgumentException | ApiException err) {
+                if (callback != null) callback.onError(err.getMessage());
+            } catch (Exception err) {
+                if (callback != null) callback.onError("ABRP gönderilemedi. Bağlantıyı kontrol edin.");
+            }
+        }, "togg-abrp-send-now").start();
+    }
+
     public static String normalizeAndValidateBaseUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("Önce sunucu adresini girin.");
@@ -199,6 +318,12 @@ public final class TripBackendApiClient {
             path = path.substring(0, path.length() - "/api/v1/config".length());
         } else if (path.endsWith("/api/v1/status")) {
             path = path.substring(0, path.length() - "/api/v1/status".length());
+        } else if (path.endsWith("/api/v1/drive-watch")) {
+            path = path.substring(0, path.length() - "/api/v1/drive-watch".length());
+        } else if (path.endsWith("/api/v1/abrp/send-now")) {
+            path = path.substring(0, path.length() - "/api/v1/abrp/send-now".length());
+        } else if (path.endsWith("/api/v1/abrp")) {
+            path = path.substring(0, path.length() - "/api/v1/abrp".length());
         } else if (path.endsWith("/api/v1")) {
             path = path.substring(0, path.length() - "/api/v1".length());
         }

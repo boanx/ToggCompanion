@@ -3,8 +3,8 @@ type: object
 cluster: telemetry-cloud
 universe: live
 status: verified
-verified_at: 2026-12-09
-verified_commit: 8f6ae31f
+verified_at: 2026-12-24
+verified_commit: v1.5.0
 entity: app/src/main/java/com/togg/companion/data/remote/TvaApiClient.java
 description: HTTP client for TVA VehicleInfo telemetry and navigation-api Companions/PlannedJourneys route share
 ---
@@ -41,7 +41,7 @@ Authenticated HTTP client covering Togg Cloud vehicle telemetry (`tva-api.togg.c
 | Surface | Role |
 |---|---|
 | `MainActivity`, `WidgetRefreshJobService`, `PhoneWearListenerService` | Calls `fetchTelemetry` for interactive or widget/watch refresh |
-| `AbrpSyncEngine`, `OdometerExportJobService` | Calls `fetchTelemetry` from background jobs/foreground service |
+| `OdometerExportJobService` | Calls `fetchTelemetry` from scheduled/manual background job |
 | `GezRouteBridge` / `VehicleRouteDialog` | Calls `sendDestinationToVehicle` / `sendRouteToVehicle` |
 
 ## See

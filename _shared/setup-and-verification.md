@@ -21,7 +21,7 @@ Togg Companion, telefon (`:app`) ve Samsung Galaxy Watch Wear OS (`:wear`) modü
 - Telefon JVM birim testleri: `./gradlew testDebugUnitTest` (Windows: `.\gradlew.bat testDebugUnitTest`)
 - Lint kontrolü: `./gradlew :app:lintDebug`
 
-JVM testleri protokol ayrıştırma (`TelemetryParser`, `ChargingInfo`, `DriveMode`, `SmartAccessProtocol`, `SmartAccessSession`, `GezRouteBridge`, `TvaApiClient`, `AbrpClient`, `OdometerExport`, `WidgetMapSnapshotStore`) davranışını doğrular; gerçek BLE donanım el sıkışmasını veya araç ekranına teslimi tek başına kanıtlamaz.
+JVM testleri protokol ayrıştırma (`TelemetryParser`, `ChargingInfo`, `DriveMode`, `SmartAccessProtocol`, `SmartAccessSession`, `GezRouteBridge`, `TvaApiClient`, `TripEfficiencyRecord`, `OdometerExport`, `WidgetMapSnapshotStore`) davranışını doğrular; gerçek BLE donanım el sıkışmasını veya araç ekranına teslimi tek başına kanıtlamaz.
 
 ## Wear OS Eşitleme ve İmza Koşulu
 
@@ -35,7 +35,7 @@ JVM testleri protokol ayrıştırma (`TelemetryParser`, `ChargingInfo`, `DriveMo
 - **TVA Veri Tazeliği:** Yeni bir `VehicleInfo` HTTP sorgusu başarılı olsa bile dönen ölçüm aracın buluta son yayımladığı anlık görüntüye (`vehicleUpdatedAt`) aittir.
 - **BLE Smart Access:** Paylaşılan (guest) hesap sertifikası ve GATT taşıma katmanı (`TRANSPORT_LE`, MTU 247, parçalı aktarım) doğrulanmıştır; imzalı BLE oturumunun tamamlanması ve kilit/bagaj/e-Motor başlatma komutlarının fiziksel araç tepkisi araç başında manuel doğrulama gerektirir.
 - **Uzaktan İklimlendirme & Devre Dışı Kontroller:** Uzaktan iklimlendirme (`16.0°C–30.0°C`, 15 dk) TVA HTTP/2 gRPC (`tva-api.togg.cloud:9443`) üzerinden canlıdır; `EMOTOR_STOP`, buğu çözme (`HvacInfo` şemasında alanı yok), far ve sürüş modu uzaktan komutları doğrulanmış protokol kanıtı bulunmadığından sahte başarı üretmez.
-- **SAF Kilometre JSON ve ABRP:** Storage Access Framework üzerinden Google Drive tek-belge JSON dışa aktarımı (`OdometerExportJobService`) ve Android 15+ 6 saatlik `dataSync` ön plan kotasına tabi 1 dakikalık ABRP senkronizasyonu (`AbrpSyncService`) ekran kapalı koşullarda cihaz üzerinde doğrulanmalıdır.
+- **SAF Kilometre JSON ve Bulut ABRP / "Sürüş Aktif":** Storage Access Framework üzerinden Google Drive tek-belge JSON dışa aktarımı (`OdometerExportJobService`, `8204`/`8205`) ekran kapalı koşullarda cihaz üzerinde doğrulanmalıdır. Bulut ABRP (`backend/src/integrations/abrp-sender.ts`) ile `"Sürüş Aktif"` (`DriveWatchSyncJobService`, `8206` ve seçili Araç Bluetooth MAC adresi `CarBluetoothConnectionReceiver`) için **Harita** sekmesinde eşleşmiş cihaz seçimi ve ABRP anahtarı kaydı fiziksel telefonda yapılmalıdır.
 
 ## İlgili Referanslar
 

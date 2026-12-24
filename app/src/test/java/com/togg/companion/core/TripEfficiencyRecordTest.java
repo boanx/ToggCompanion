@@ -216,4 +216,39 @@ public class TripEfficiencyRecordTest {
         assertTrue(distText.contains("Normal Dağılım (CDF)"));
         assertTrue(distText.contains("Jarque-Bera"));
     }
+
+    @Test
+    public void parsesDriveWatchAndCloudAbrpStatusAndNormalizesNewEndpoints() throws Exception {
+        assertEquals("https://trips.example.workers.dev",
+                TripBackendApiClient.normalizeAndValidateBaseUrl("https://trips.example.workers.dev/api/v1/drive-watch"));
+        assertEquals("https://trips.example.workers.dev",
+                TripBackendApiClient.normalizeAndValidateBaseUrl("https://trips.example.workers.dev/api/v1/abrp/send-now"));
+        assertEquals("https://trips.example.workers.dev",
+                TripBackendApiClient.normalizeAndValidateBaseUrl("https://trips.example.workers.dev/api/v1/abrp/"));
+
+        String manualWatchJson = "{"
+                + "\"trips\":[],"
+                + "\"status\":{"
+                + "\"providerKind\":\"live\","
+                + "\"liveSecretsConfigured\":true,"
+                + "\"drivingState\":\"PARKED\","
+                + "\"modelVersion\":\"ridge-hvac-v1.0\","
+                + "\"driveWatch\":{\"active\":true,\"untilMs\":1798150000000,\"source\":\"manual\",\"effectivePollIntervalMs\":60000},"
+                + "\"abrp\":{\"enabled\":true,\"hasToken\":true,\"maskedToken\":\"••••9999\",\"capacityKwh\":88.5,\"lastSentAtMs\":1798149000000,\"lastStatus\":\"OK\",\"lastError\":null}"
+                + "}}";
+        TripEfficiencyRecord.TripListPayload manualPayload = TripEfficiencyRecord.parseTripsPayload(manualWatchJson);
+        assertNotNull(manualPayload.status.driveWatch);
+        assertTrue(manualPayload.status.driveWatch.active);
+        assertEquals("manual", manualPayload.status.driveWatch.source);
+        assertEquals(60000L, manualPayload.status.driveWatch.effectivePollIntervalMs);
+        assertEquals("Canlı · Sürüş Aktif (1 dk)", manualPayload.status.formatSummaryTr());
+        assertNotNull(manualPayload.status.abrp);
+        assertTrue(manualPayload.status.abrp.enabled);
+        assertTrue(manualPayload.status.abrp.hasToken);
+        assertEquals("••••9999", manualPayload.status.abrp.maskedToken);
+
+        String btWatchJson = manualWatchJson.replace("\"source\":\"manual\"", "\"source\":\"bluetooth\"");
+        TripEfficiencyRecord.TripListPayload btPayload = TripEfficiencyRecord.parseTripsPayload(btWatchJson);
+        assertEquals("Canlı · Sürüş Aktif (BT · 1 dk)", btPayload.status.formatSummaryTr());
+    }
 }

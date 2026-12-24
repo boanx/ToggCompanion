@@ -7,6 +7,7 @@ const authError = document.getElementById('auth-error');
 const dashboardPanel = document.getElementById('dashboard-panel');
 const headerActions = document.getElementById('header-actions');
 const providerBadge = document.getElementById('provider-badge');
+const btnDriveWatch = document.getElementById('btn-drive-watch');
 const btnRefresh = document.getElementById('btn-refresh');
 const btnLogout = document.getElementById('btn-logout');
 
@@ -23,6 +24,7 @@ const detailContent = document.getElementById('detail-content');
 let activeToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
 let cachedTrips = [];
 let selectedTripId = null;
+let currentWatchActive = false;
 
 function fmtNum(val, digits = 1) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
@@ -72,6 +74,32 @@ async function apiGet(path) {
   return payload;
 }
 
+async function apiPost(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json; charset=utf-8',
+      authorization: `Bearer ${activeToken}`,
+    },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (res.status === 401) {
+    clearSession('Oturum reddedildi: API erişim anahtarını kontrol edin.');
+    throw new Error('UNAUTHORIZED');
+  }
+  if (!res.ok) {
+    throw new Error((payload && payload.error) || `Sunucu hatası (HTTP ${res.status})`);
+  }
+  return payload;
+}
+
 function clearSession(errorMsg = '') {
   activeToken = '';
   sessionStorage.removeItem(SESSION_TOKEN_KEY);
@@ -100,12 +128,27 @@ async function loadTrips() {
     st.providerKind === 'live' ? 'Kaynak: Canlı' : 'Kaynak: Sentetik Doğrulama';
   tripCountBadge.textContent = `${cachedTrips.length} kayıt`;
 
-  const stateTr =
-    st.drivingState === 'DRIVING'
-      ? 'Sürüşte (1 dk örnekleme)'
-      : st.drivingState === 'PARKED'
-        ? 'Park Halinde (5 dk örnekleme)'
-        : 'Beklemede';
+  const watch = st.driveWatch || null;
+  currentWatchActive = Boolean(watch && watch.active);
+  if (btnDriveWatch) {
+    btnDriveWatch.textContent = currentWatchActive ? 'Sürüş Aktif · 1 dk' : 'Sürüş Aktif';
+    btnDriveWatch.classList.toggle('btn-primary', currentWatchActive);
+    btnDriveWatch.classList.toggle('btn-outline', !currentWatchActive);
+  }
+
+  let stateTr = 'Beklemede';
+  if (st.drivingState === 'DRIVING') {
+    stateTr = 'Sürüşte (1 dk örnekleme)';
+  } else if (currentWatchActive) {
+    stateTr =
+      watch.source === 'bluetooth'
+        ? 'Sürüş Aktif · Bluetooth (1 dk örnekleme)'
+        : 'Sürüş Aktif · Hazır (1 dk örnekleme)';
+  } else if (st.latestVehicle && st.latestVehicle.isCharging === true) {
+    stateTr = 'Şarjda (1 dk örnekleme)';
+  } else if (st.drivingState === 'PARKED') {
+    stateTr = 'Park Halinde (5 dk örnekleme)';
+  }
   const lastMeas = st.lastVehicleMeasuredAtMs ? fmtDateTr(st.lastVehicleMeasuredAtMs) : '—';
   const missingSecrets = Array.isArray(st.missingSecrets) ? st.missingSecrets : [];
 
@@ -219,6 +262,15 @@ function renderVehicleStrip(st) {
     appendVehicleChip('Konum', link);
   } else {
     appendVehicleChip('Konum', '—');
+  }
+
+  if (st.abrp && (st.abrp.enabled || st.abrp.hasToken)) {
+    const abrpText = st.abrp.enabled
+      ? st.abrp.lastSentAtMs
+        ? `Aktif · ${fmtDateTr(st.abrp.lastSentAtMs)}`
+        : 'Aktif'
+      : 'Kapalı';
+    appendVehicleChip('ABRP Bulut', abrpText);
   }
 }
 
@@ -711,6 +763,23 @@ authForm.addEventListener('submit', async (ev) => {
     }
   }
 });
+
+if (btnDriveWatch) {
+  btnDriveWatch.addEventListener('click', async () => {
+    btnDriveWatch.disabled = true;
+    try {
+      await apiPost('/api/v1/drive-watch', {
+        active: !currentWatchActive,
+        source: 'manual',
+      });
+      await loadTrips();
+    } catch (err) {
+      if (err.message !== 'UNAUTHORIZED') alert(err.message);
+    } finally {
+      btnDriveWatch.disabled = false;
+    }
+  });
+}
 
 btnRefresh.addEventListener('click', () => {
   loadTrips().catch((err) => {

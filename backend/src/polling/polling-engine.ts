@@ -2,6 +2,9 @@ import type {
   CanonicalDrivingState,
   CompletedTripSummary,
   D1Database,
+  DriveWatchSource,
+  DriveWatchStatus,
+  Env,
   HvacTimelineSegment,
   ResidualDistributionSummary,
   ScoreWithheldReason,
@@ -12,6 +15,7 @@ import type {
   TripCountersSnapshot,
   VehicleQuickSnapshot,
 } from '../types.ts';
+import { maybePushSampleToAbrp } from '../integrations/abrp-sender.ts';
 import {
   aggregateTripHvacObservations,
   type StoredObservationRow,
@@ -29,6 +33,8 @@ import {
 
 export const PARKED_POLL_INTERVAL_MS = 5 * 60_000;
 export const DRIVING_POLL_INTERVAL_MS = 1 * 60_000;
+export const MANUAL_DRIVE_WATCH_TTL_MS = 30 * 60_000;
+export const BLUETOOTH_DRIVE_WATCH_TTL_MS = 45 * 60_000;
 export const LEASE_TTL_MS = 45_000;
 export const MOVEMENT_ODOMETER_THRESHOLD_KM = 0.03;
 export const STATIONARY_PARK_CONFIRM_MS = 4 * 60_000;
@@ -93,8 +99,126 @@ interface PollerStateRow {
   last_moving_measured_at_ms: number | null;
   pending_trip_json: string | null;
   latest_snapshot_json: string | null;
+  fast_poll_until_ms?: number | null;
+  fast_poll_source?: string | null;
   last_error_code: string | null;
   updated_at_ms: number;
+}
+
+/**
+ * Computes the public 1-minute pre-drive watch / effective polling cadence status.
+ */
+export function computeDriveWatchStatus(
+  poller: Record<string, unknown> | null,
+  latestVehicle: VehicleQuickSnapshot | null,
+  nowMs: number
+): DriveWatchStatus {
+  const drivingState = poller ? String(poller.driving_state ?? 'UNKNOWN') : 'UNKNOWN';
+  const rawUntil =
+    poller && poller.fast_poll_until_ms !== null && poller.fast_poll_until_ms !== undefined
+      ? Number(poller.fast_poll_until_ms)
+      : 0;
+  const watchArmed = Number.isFinite(rawUntil) && rawUntil > nowMs;
+  const rawSrc =
+    poller && typeof poller.fast_poll_source === 'string' ? poller.fast_poll_source : null;
+  const source: DriveWatchSource | null =
+    watchArmed && (rawSrc === 'manual' || rawSrc === 'bluetooth') ? rawSrc : null;
+  const charging = latestVehicle?.isCharging === true;
+  const effectivePollIntervalMs =
+    drivingState === 'DRIVING' || watchArmed || charging
+      ? DRIVING_POLL_INTERVAL_MS
+      : PARKED_POLL_INTERVAL_MS;
+  return {
+    active: watchArmed,
+    untilMs: watchArmed ? rawUntil : null,
+    source,
+    effectivePollIntervalMs,
+  };
+}
+
+/**
+ * Arms or clears the 1-minute pre-drive watch window WITHOUT altering `driving_state`.
+ * A parked car remains PARKED until its odometer actually changes.
+ */
+export async function setDriveWatchMode(
+  db: D1Database,
+  sourceKey: string,
+  active: boolean,
+  source: DriveWatchSource,
+  nowMs: number
+): Promise<DriveWatchStatus> {
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO poller_state
+         (id, driving_state, next_poll_at_ms, lease_expires_at_ms, consecutive_failures, updated_at_ms)
+       VALUES (?, 'UNKNOWN', 0, 0, 0, ?)`
+    )
+    .bind(sourceKey, nowMs)
+    .run();
+
+  const current = await db
+    .prepare('SELECT * FROM poller_state WHERE id = ?')
+    .bind(sourceKey)
+    .first<PollerStateRow>();
+
+  if (active) {
+    const ttlMs = source === 'bluetooth' ? BLUETOOTH_DRIVE_WATCH_TTL_MS : MANUAL_DRIVE_WATCH_TTL_MS;
+    const prevUntil = Number(current?.fast_poll_until_ms ?? 0);
+    const prevActiveManual = prevUntil > nowMs && current?.fast_poll_source === 'manual';
+    const nextUntil = Math.max(prevUntil > nowMs ? prevUntil : 0, nowMs + ttlMs);
+    const nextSource: DriveWatchSource = source === 'manual' || !prevActiveManual ? source : 'manual';
+    const nextPoll = Math.min(Number(current?.next_poll_at_ms ?? 0), nowMs);
+
+    await db
+      .prepare(
+        `UPDATE poller_state
+         SET fast_poll_until_ms = ?,
+             fast_poll_source = ?,
+             next_poll_at_ms = ?,
+             updated_at_ms = ?
+         WHERE id = ?`
+      )
+      .bind(nextUntil, nextSource, nextPoll, nowMs, sourceKey)
+      .run();
+  } else {
+    const prevUntil = Number(current?.fast_poll_until_ms ?? 0);
+    const prevActiveManual = prevUntil > nowMs && current?.fast_poll_source === 'manual';
+    // Do not let a Bluetooth disconnect override an active manual "Sürüş Aktif" toggle.
+    if (!(source === 'bluetooth' && prevActiveManual)) {
+      const snap = parseQuickSnapshot(current?.latest_snapshot_json ?? null);
+      const baseInterval =
+        snap?.isCharging === true ? DRIVING_POLL_INTERVAL_MS : PARKED_POLL_INTERVAL_MS;
+      const lastAttempt =
+        current?.last_attempt_at_ms !== null && current?.last_attempt_at_ms !== undefined
+          ? Number(current.last_attempt_at_ms)
+          : nowMs;
+      const nextPoll =
+        current?.driving_state === 'DRIVING'
+          ? Number(current.next_poll_at_ms)
+          : Math.max(nowMs, lastAttempt + baseInterval);
+
+      await db
+        .prepare(
+          `UPDATE poller_state
+           SET fast_poll_until_ms = 0,
+               fast_poll_source = NULL,
+               next_poll_at_ms = ?,
+               updated_at_ms = ?
+           WHERE id = ?`
+        )
+        .bind(nextPoll, nowMs, sourceKey)
+        .run();
+    }
+  }
+
+  const updated = await db
+    .prepare('SELECT * FROM poller_state WHERE id = ?')
+    .bind(sourceKey)
+    .first<Record<string, unknown>>();
+  const latestVehicle = updated
+    ? parseQuickSnapshot(typeof updated.latest_snapshot_json === 'string' ? updated.latest_snapshot_json : null)
+    : null;
+  return computeDriveWatchStatus(updated, latestVehicle, nowMs);
 }
 
 /**
@@ -102,7 +226,8 @@ interface PollerStateRow {
  *
  * Enforces:
  * - Zero calls to `TelemetryProvider` when `nowMs < next_poll_at_ms` or when another lease is active.
- * - 5-minute parked cadence vs immediate 1-minute driving cadence.
+ * - 5-minute parked cadence vs immediate 1-minute driving/watch/charging cadence.
+ * - Pre-drive 1-minute watch NEVER marks `driving_state` as `DRIVING` unless odometer moves.
  * - Zero speed alone (e.g. traffic-light stop) never transitions `DRIVING` -> `PARKED`.
  * - Timeouts, network errors, and stale/delayed samples never transition `DRIVING` -> `PARKED`.
  * - Deduplicated completed-trip ingestion on both `DRIVING -> PARKED` and parked polls.
@@ -110,7 +235,7 @@ interface PollerStateRow {
 export async function runScheduledPollTick(
   db: D1Database,
   provider: TelemetryProvider,
-  options: { nowMs: number; timeoutMs?: number; workerId?: string }
+  options: { nowMs: number; timeoutMs?: number; workerId?: string; env?: Env; fetchFn?: typeof fetch }
 ): Promise<PollTickOutcome> {
   const nowMs = options.nowMs;
   const timeoutMs = Math.max(25, options.timeoutMs ?? 8_000);
@@ -287,7 +412,9 @@ export async function runScheduledPollTick(
         if (res.dedupKey) seenKey = res.dedupKey;
       }
 
-      const nextPollAtMs = nowMs + PARKED_POLL_INTERVAL_MS;
+      const nextPollAtMs =
+        nowMs +
+        (sample.isCharging === true ? DRIVING_POLL_INTERVAL_MS : PARKED_POLL_INTERVAL_MS);
       const parkedSnapshot = buildQuickSnapshot(sample, 'PARKED', curOdo ?? prevOdo);
 
       await db
@@ -303,6 +430,8 @@ export async function runScheduledPollTick(
                last_odometer_km = ?,
                last_moving_measured_at_ms = NULL,
                pending_trip_json = NULL,
+               fast_poll_until_ms = 0,
+               fast_poll_source = NULL,
                latest_snapshot_json = ?,
                next_poll_at_ms = ?,
                lease_owner = NULL,
@@ -322,6 +451,11 @@ export async function runScheduledPollTick(
           workerId
         )
         .run();
+
+      await maybePushSampleToAbrp(db, options.env, sample, {
+        nowMs,
+        fetchFn: options.fetchFn,
+      });
 
       return {
         outcome: 'POLLED_PARKED',
@@ -391,9 +525,15 @@ export async function runScheduledPollTick(
 
     const effectiveState: CanonicalDrivingState =
       current.driving_state === 'UNKNOWN' ? 'PARKED' : current.driving_state;
+    const watchActive = Number(current.fast_poll_until_ms ?? 0) > nowMs;
+    const nextFastUntil = watchActive ? Number(current.fast_poll_until_ms) : 0;
+    const nextFastSource = watchActive ? (current.fast_poll_source ?? null) : null;
+    const nonDrivingInterval =
+      watchActive || sample.isCharging === true
+        ? DRIVING_POLL_INTERVAL_MS
+        : PARKED_POLL_INTERVAL_MS;
     const nextPollAtMs =
-      nowMs +
-      (effectiveState === 'DRIVING' ? DRIVING_POLL_INTERVAL_MS : PARKED_POLL_INTERVAL_MS);
+      nowMs + (effectiveState === 'DRIVING' ? DRIVING_POLL_INTERVAL_MS : nonDrivingInterval);
 
     await db
       .prepare(
@@ -401,6 +541,8 @@ export async function runScheduledPollTick(
          SET consecutive_failures = 0,
              last_success_receipt_at_ms = ?,
              last_seen_completed_key = ?,
+             fast_poll_until_ms = ?,
+             fast_poll_source = ?,
              next_poll_at_ms = ?,
              lease_owner = NULL,
              lease_expires_at_ms = 0,
@@ -408,8 +550,15 @@ export async function runScheduledPollTick(
              updated_at_ms = ?
          WHERE id = ? AND lease_owner = ?`
       )
-      .bind(nowMs, seenKey, nextPollAtMs, nowMs, stateId, workerId)
+      .bind(nowMs, seenKey, nextFastUntil, nextFastSource, nextPollAtMs, nowMs, stateId, workerId)
       .run();
+
+    if (!isDelayedOutOfOrder) {
+      await maybePushSampleToAbrp(db, options.env, sample, {
+        nowMs,
+        fetchFn: options.fetchFn,
+      });
+    }
 
     return {
       outcome: 'POLLED_STALE_OR_DELAYED',
@@ -641,9 +790,18 @@ export async function runScheduledPollTick(
     pendingTripJson = null;
   }
 
+  const transitionedFromDrivingToParked =
+    current.driving_state === 'DRIVING' && nextDrivingState === 'PARKED';
+  const watchActive =
+    !transitionedFromDrivingToParked && Number(current.fast_poll_until_ms ?? 0) > nowMs;
+  const nextFastUntil = watchActive ? Number(current.fast_poll_until_ms) : 0;
+  const nextFastSource = watchActive ? (current.fast_poll_source ?? null) : null;
+  const nonDrivingInterval =
+    watchActive || sample.isCharging === true
+      ? DRIVING_POLL_INTERVAL_MS
+      : PARKED_POLL_INTERVAL_MS;
   const nextPollAtMs =
-    nowMs +
-    (nextDrivingState === 'DRIVING' ? DRIVING_POLL_INTERVAL_MS : PARKED_POLL_INTERVAL_MS);
+    nowMs + (nextDrivingState === 'DRIVING' ? DRIVING_POLL_INTERVAL_MS : nonDrivingInterval);
 
   const quickSnapshot = buildQuickSnapshot(sample, nextDrivingState, curOdo ?? prevOdo);
 
@@ -664,6 +822,8 @@ export async function runScheduledPollTick(
            last_odometer_km = ?,
            last_moving_measured_at_ms = ?,
            pending_trip_json = ?,
+           fast_poll_until_ms = ?,
+           fast_poll_source = ?,
            latest_snapshot_json = ?,
            last_error_code = NULL,
            updated_at_ms = ?
@@ -681,12 +841,19 @@ export async function runScheduledPollTick(
       curOdo ?? prevOdo,
       lastMovingMs,
       pendingTripJson,
+      nextFastUntil,
+      nextFastSource,
       JSON.stringify(quickSnapshot),
       nowMs,
       stateId,
       workerId
     )
     .run();
+
+  await maybePushSampleToAbrp(db, options.env, sample, {
+    nowMs,
+    fetchFn: options.fetchFn,
+  });
 
   return {
     outcome: nextDrivingState === 'DRIVING' ? 'POLLED_DRIVING' : 'POLLED_PARKED',

@@ -60,11 +60,11 @@
         android:layout_weight="1" android:minHeight="72dp" android:orientation="vertical" android:gravity="center"
         android:paddingTop="8dp" android:paddingBottom="8dp" android:visibility="gone">
         <Button android:id="@+id/widget_abrp_toggle" android:layout_width="match_parent" android:layout_height="56dp"
-            android:gravity="center" android:text="ABRP Senkronizasyonu" android:textAllCaps="false" android:includeFontPadding="false"
+            android:gravity="center" android:text="Sürüş Aktif" android:textAllCaps="false" android:includeFontPadding="false"
             android:textSize="17sp" android:textStyle="bold" android:maxLines="1" android:autoSizeTextType="uniform"
             android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="17sp" android:autoSizeStepGranularity="1sp"
             android:background="@drawable/bg_widget_abrp_inactive" android:backgroundTint="@null" android:textColor="#ADB8C4"
-            android:contentDescription="ABRP Senkronizasyonu deaktif. Açmak için dokunun." />
+            android:contentDescription="Sürüş Aktif kapalı. 1 dakikalık bulut veri akışını başlatmak için dokunun." />
     </LinearLayout>
 </LinearLayout>
 

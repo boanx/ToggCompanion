@@ -2,6 +2,6 @@
 # Surfaces-phone-wear
 
 - [Headless Actions (`ToggActionActivity`, `ToggActionReceiver`, `shortcuts.xml`)](headless-actions.md) - Launcher shortcuts, togg://action deep links, and permission-guarded automation broadcasts for BLE and TVA climate actions (verified)
-- [Home Screen Widget (`ToggAppWidgetProvider`, `WidgetMapSnapshotStore`, `WidgetRefreshJobService`, `AbrpWidgetToggleReceiver`)](home-screen-widget.md) - Resizable One UI home screen widget, VIN+coordinate-keyed map snapshot store, refresh job, and ABRP toggle (verified)
-- [Phone Dashboard (`MainActivity`, `HomeCardLayout`, `AppLog`)](phone-dashboard.md) - Primary AMOLED phone UI, persisted HomeCardLayout ordering, WebView map capture, and masked AppLog (verified)
+- [Home Screen Widget (`ToggAppWidgetProvider`, `WidgetMapSnapshotStore`, `WidgetRefreshJobService`, `AbrpWidgetToggleReceiver`)](home-screen-widget.md) - Resizable One UI home screen widget, VIN+coordinate-keyed map snapshot store, refresh job, and Sürüş Aktif toggle (verified)
+- [Phone Dashboard (`MainActivity`, `HomeCardLayout`, `AppLog`)](phone-dashboard.md) - Streamlined 4-tab AMOLED visual phone UI, custom canvas views, HomeCardLayout ordering, WebView map capture, and masked AppLog (verified)
 - [Wear OS Companion (`wearable/*` & `:wear` Module)](wear-os-companion.md) - Phone Wearable Data Layer bridge plus Galaxy Watch circular AMOLED app, Tile, and walk-to-car compass (verified)

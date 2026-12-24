@@ -2,10 +2,14 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 21 Aralık 2026 (v1.4.1)
+## Güncel durum — 24 Aralık 2026 (v1.5.0)
 
-Telefon sürümü **1.4.1** (`versionCode 7`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
+Telefon sürümü **1.5.0** (`versionCode 8`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
 
+- **v1.5.0 Bulut ABRP Eşitlemesi ve "Sürüş Aktif" Modu:**
+  - **Bulut ABRP Telemetri Gönderimi (`0006_cloud_abrp_and_drive_watch.sql` + `backend/src/integrations/abrp-sender.ts`):** `abrp_config` tablosu ve kimlik doğrulamalı `POST/DELETE /api/v1/abrp` ile `POST /api/v1/abrp/send-now` uç noktaları sayesinde ABRP telemetri gönderimi (`api.iternio.com/1/tlm/send`) telefon ön plan servisinden Cloudflare Worker'a taşındı. Yalnız taze ve `vehicleMeasuredAtMs` ilerlemiş ölçümler gönderilir (manuel `"Şimdi Gönder"` hariç); `myTrip` tüketim kuralı, `0`/`null` odometre dışlaması ve ABRP hata izolasyonu korunur.
+  - **Emekli telefon servisi ve izin temizliği:** `AbrpSyncService`, `AbrpSyncEngine`, `AbrpClient`, `AbrpActivity` ve `AbrpClientTest` kaldırıldı; `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` ve `WAKE_LOCK` izinleri `AndroidManifest.xml`'den çıkarıldı.
+  - **"Sürüş Aktif" (1 dk yoklama) & Araç Bluetooth İzlemesi:** Web Paneli, **Harita** (`DirectionsPage`), **Sürüşler** (`TripHistoryActivity`), ana sayfa hızlı komutu / kartı ve ana ekran widget'ındaki **"ABRP Senkronizasyonu"** düğmeleri **"Sürüş Aktif"** (`POST /api/v1/drive-watch`) ile değiştirildi. `CarBluetoothConnectionReceiver` yalnızca kullanıcının **Harita → Araç Bluetooth Cihazı Seç** penceresinde açıkça seçtiği eşleşmiş `MAC` adresine bağlandığında/ayrıldığında izleme modunu günceller. **Sürüş Aktif** (`fast_poll_until_ms`) yalnızca park dışı yoklama aralığını `5 dk → 1 dk` indirir; odometre artmadıkça `driving_state = 'DRIVING'` kaydı yapmaz. Manuel izleme `DRIVING → PARKED` onayında, 30 dk hareketsizlikte veya kapatıldığında otomatik `5 dk` aralığına döner.
 - **v1.4.1 Ana Sayfa Kart ve Navigasyon Düzeltmeleri:**
   - **Kilometre kartı ortalama & eşit yükseklik:** `buildOdometerCompactCard()` ve **Sürüş** sekmesindeki `buildOdometerCard()` içindeki tüm metinler ortalandı (`Gravity.CENTER`, `156dp` yükseklik ve kardeş kartlarla uyumlu iç boşluk).
   - **Kart sıralama ve görünürlük (`HomeCardLayout`):** `renderHomeCards()` artık kayıtlı kart sırasını ve görünürlüğünü birebir uygular (`DEFAULT_ORDER = "battery,tires,odometer,drive,climate,12v,location,abrp"`, `DEFAULT_VISIBLE = "battery,tires,odometer,drive,climate,12v"`, `home_cards_catalog_v4` geçişi); `location` için hafif özet kartı ve özelleştirme penceresinde koyu `▲/▼` düğmeleri eklendi.
@@ -96,8 +100,8 @@ npm run demo
   npx wrangler dev
   ```
 - **Canlı Cloudflare Workers + PC Olmadan Uzaktan Erişim:**
-  - Canlı dağıtım adresi: `https://togg-companion-trip-efficiency.ahmetyozyurt.workers.dev` (Cloudflare Workers Free, `TELEMETRY_PROVIDER = "live"`, D1 `togg-trip-efficiency` ve `0001_init.sql`–`0005_live_trip_tracking.sql` geçişleriyle).
-  - Web Paneli, kimlik doğrulamalı `GET /api/v1/trips` yanıtındaki `status.latestVehicle` alanından ek Togg yoklaması veya D1 yazması yapmadan salt okunur **Son Araç Durumu** şeridini (Batarya `%`, Tahmini Menzil, Şarj Durumu, 12V Akü, Kilit, Odometre, Dış/Kabin Sıcaklığı ve Google Haritalar konum bağlantısı) gösterir; hiçbir komut göndermez.
+  - Canlı dağıtım adresi: `https://togg-companion-trip-efficiency.ahmetyozyurt.workers.dev` (Cloudflare Workers Free, `TELEMETRY_PROVIDER = "live"`, D1 `togg-trip-efficiency` ve `0001_init.sql`–`0006_cloud_abrp_and_drive_watch.sql` geçişleriyle).
+  - Web Paneli, kimlik doğrulamalı `GET /api/v1/trips` yanıtındaki `status.latestVehicle`, `status.driveWatch` ve `status.abrp` alanlarından **Son Araç Durumu** şeridini (Batarya `%`, Tahmini Menzil, Şarj Durumu, 12V Akü, Kilit, Odometre, Dış/Kabin Sıcaklığı, `ABRP Bulut` durumu ve Google Haritalar bağlantısı) ile **"Sürüş Aktif"** (`POST /api/v1/drive-watch`) düğmesini gösterir; araca komut göndermez.
   - Sunucu tarafı canlı salt okunur yoklama için araç kimlik bilgilerinizi **doğrudan uygulama içinden** (**Sürüş → Yolculuklar ve Bulut Kurulumu**: önceden doldurulmuş Worker adresi, `TRIP_API_TOKEN`, VIN ve izole Togg ID girişiyle `POST /api/v1/config` / `DELETE /api/v1/config`) *veya* **şifreli Cloudflare Worker Secrets** olarak tanımlayabilirsiniz (kod deposuna, günlüklere veya APK'ya eklenmez):
     - `TOGG_VIN`: 17 haneli araç şasi numarası
     - `TOGG_REFRESH_TOKEN`: Sunucuya özel bağımsız Togg ID `offline_access` yenileme anahtarı (uygulamadaki izole giriş, PC'de `cd backend; npm run setup:togg` veya Cloudflare Dashboard → *Workers & Pages → togg-companion-trip-efficiency → Settings → Variables and Secrets* üzerinden eklenebilir)

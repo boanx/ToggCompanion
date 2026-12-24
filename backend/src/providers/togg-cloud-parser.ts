@@ -92,6 +92,106 @@ function searchStringRecursive(
   return null;
 }
 
+const TRIP_AND_STATION_EXCLUDED_KEYS = new Set([
+  'lastTripInfo',
+  'currentTrip',
+  'myTrip',
+  'lastChargeTrip',
+  'chargingStation',
+]);
+
+function searchNumberWithExcludedKeys(
+  obj: JsonRecord | null,
+  keys: readonly string[],
+  excluded: ReadonlySet<string>,
+  depth = 0
+): number | null {
+  if (!obj || depth > 5) return null;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      const val = obj[key];
+      const num = unwrapNumericValue(val);
+      if (num !== null) return num;
+    }
+  }
+  for (const [childKey, childVal] of Object.entries(obj)) {
+    if (excluded.has(childKey)) continue;
+    const child = asRecord(childVal);
+    if (child) {
+      const found = searchNumberWithExcludedKeys(child, keys, excluded, depth + 1);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+function unwrapNumericValue(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim().length > 0) {
+    const parsed = Number(val.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function searchKeyedNumberUnwrappingValue(
+  obj: JsonRecord | null,
+  keys: readonly string[],
+  depth = 0
+): number | null {
+  if (!obj || depth > 5) return null;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      const val = obj[key];
+      const direct = unwrapNumericValue(val);
+      if (direct !== null) return direct;
+      const nested = asRecord(val);
+      if (nested) {
+        const inner = unwrapNumericValue(nested.value ?? nested[key] ?? nested[`${key}Value`]);
+        if (inner !== null) return inner;
+      }
+    }
+  }
+  for (const childVal of Object.values(obj)) {
+    const child = asRecord(childVal);
+    if (child) {
+      const found = searchKeyedNumberUnwrappingValue(child, keys, depth + 1);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+function searchBooleanWithExcludedKeys(
+  obj: JsonRecord | null,
+  keys: readonly string[],
+  excluded: ReadonlySet<string>,
+  depth = 0
+): boolean | null {
+  if (!obj || depth > 5) return null;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      const val = obj[key];
+      if (typeof val === 'boolean') return val;
+      if (typeof val === 'number' && Number.isFinite(val)) return val !== 0;
+      if (typeof val === 'string') {
+        const norm = val.trim().toLowerCase();
+        if (norm === 'true' || norm === '1' || norm === 'on' || norm === 'active') return true;
+        if (norm === 'false' || norm === '0' || norm === 'off' || norm === 'inactive') return false;
+      }
+    }
+  }
+  for (const [childKey, childVal] of Object.entries(obj)) {
+    if (excluded.has(childKey)) continue;
+    const child = asRecord(childVal);
+    if (child) {
+      const found = searchBooleanWithExcludedKeys(child, keys, excluded, depth + 1);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
 function searchBooleanRecursive(
   obj: JsonRecord | null,
   keys: readonly string[],
@@ -287,13 +387,19 @@ function findPublishTimestampMs(
     'lastSynchronized',
   ] as const;
 
-  for (const src of [...sources, telem]) {
+  let maxComponentTs: number | null = null;
+  for (const src of sources) {
     const raw = searchTimestampValueRecursive(src, vehicleKeys);
     const parsed = parseToggTimestampMs(raw);
-    if (parsed !== null && parsed > 0) return parsed;
+    if (parsed !== null && parsed > 0 && (maxComponentTs === null || parsed > maxComponentTs)) {
+      maxComponentTs = parsed;
+    }
   }
+  if (maxComponentTs !== null) return maxComponentTs;
 
-  return null;
+  const fallbackRaw = searchTimestampValueRecursive(telem, vehicleKeys);
+  const fallbackParsed = parseToggTimestampMs(fallbackRaw);
+  return fallbackParsed !== null && fallbackParsed > 0 ? fallbackParsed : null;
 }
 
 function hasNegativeState(raw: string | null): boolean {
@@ -429,43 +535,55 @@ function parseCurrentTripSummary(
 ): CompletedTripSummary | null {
   if (!curTripObj) return null;
 
-  // Distance: explicit km field first; otherwise Togg meters (> 50 => / 1000)
-  const explicitDistKm = searchNumberRecursive(curTripObj, ['distanceKm']);
+  // Distance: explicit km field first; otherwise key-safe Togg meters (> 50 => / 1000)
+  const explicitDistKm = searchKeyedNumberUnwrappingValue(curTripObj, ['distanceKm']);
   let distanceKm: number | null = null;
   if (explicitDistKm !== null && explicitDistKm > 0) {
     distanceKm = explicitDistKm;
   } else {
-    const rawDist = searchNumberRecursive(curTripObj, ['distance', 'tripDistance', 'value']);
+    const rawDist = searchKeyedNumberUnwrappingValue(curTripObj, [
+      'distance',
+      'distanceValue',
+      'lastTripDistanceKm',
+      'tripDistance',
+    ]);
     if (rawDist !== null && rawDist > 0) {
       distanceKm = rawDist > 50 ? rawDist / 1000 : rawDist;
     }
   }
 
-  // Duration: preserve hours*60 + minutes and never divide by 10
+  // Duration: preserve hours*60 + minutes (+ optional seconds/60) and never divide by 10
   const durObj = asRecord(curTripObj.duration);
   const durationSource = durObj ?? curTripObj;
   const explicitTotal =
-    durObj === null ? searchNumberRecursive(curTripObj, ['durationMinutes', 'duration']) : null;
-  const hours = searchNumberRecursive(durationSource, ['hours']);
-  const minutes = searchNumberRecursive(durationSource, ['minutes']);
+    durObj === null
+      ? searchKeyedNumberUnwrappingValue(curTripObj, ['durationMinutes', 'duration'])
+      : null;
+  const hours = searchKeyedNumberUnwrappingValue(durationSource, ['hours']);
+  const minutes = searchKeyedNumberUnwrappingValue(durationSource, ['minutes']);
+  const seconds = searchKeyedNumberUnwrappingValue(durationSource, ['seconds']);
 
   let durationMinutes: number | null = null;
   if (explicitTotal !== null && explicitTotal > 0) {
     durationMinutes = explicitTotal;
-  } else if (hours !== null || minutes !== null) {
-    const total = (hours !== null && hours >= 0 ? hours * 60 : 0) + (minutes !== null && minutes >= 0 ? minutes : 0);
+  } else if (hours !== null || minutes !== null || seconds !== null) {
+    const total =
+      (hours !== null && hours >= 0 ? hours * 60 : 0) +
+      (minutes !== null && minutes >= 0 ? minutes : 0) +
+      (seconds !== null && seconds >= 0 ? seconds / 60 : 0);
     if (total > 0) durationMinutes = total;
   }
 
-  // Avg consumption: tenths of kWh/100km when > 50 (e.g. 168 -> 16.8)
-  const rawCons = searchNumberRecursive(curTripObj, [
+  // Avg consumption: tenths of kWh/100km when integer > 50 or any value > 85 (e.g. 168 -> 16.8)
+  const rawCons = searchKeyedNumberUnwrappingValue(curTripObj, [
     'avgConsumptions',
     'avgConsumption',
     'consumption',
   ]);
   let averageConsumptionKwhPer100Km: number | null = null;
   if (rawCons !== null && rawCons > 0) {
-    averageConsumptionKwhPer100Km = rawCons > 50 ? rawCons / 10 : rawCons;
+    averageConsumptionKwhPer100Km =
+      rawCons > 50 && (Number.isInteger(rawCons) || rawCons > 85) ? rawCons / 10 : rawCons;
   }
 
   if (
@@ -516,6 +634,39 @@ function parseCurrentTripSummary(
 }
 
 /**
+ * Guards single-trip ingestion against cumulative / never-reset trip computer counters
+ * (e.g. a real Togg T10F reporting currentTrip = 6,697.97 km / 197 h at 6,699.466 km odometer).
+ */
+export function isPlausibleSingleTripSummary(
+  summary: CompletedTripSummary | null,
+  odometerKm: number | null
+): boolean {
+  if (!summary) return false;
+  if (
+    !Number.isFinite(summary.distanceKm) ||
+    summary.distanceKm < 0.2 ||
+    summary.distanceKm > 800
+  ) {
+    return false;
+  }
+  if (
+    !Number.isFinite(summary.durationMinutes) ||
+    summary.durationMinutes < 0.5 ||
+    summary.durationMinutes > 960
+  ) {
+    return false;
+  }
+  const impliedAvgSpeedKmh = summary.distanceKm / (summary.durationMinutes / 60);
+  if (!Number.isFinite(impliedAvgSpeedKmh) || impliedAvgSpeedKmh < 2.0 || impliedAvgSpeedKmh > 220.0) {
+    return false;
+  }
+  if (odometerKm !== null && Number.isFinite(odometerKm) && odometerKm > 250 && summary.distanceKm > odometerKm * 0.65) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Parses a Togg TVA `/info/api/v2/VehicleInfo` (or `FriendVehicleInfo`) JSON payload
  * into a strictly non-fabricated `TelemetrySample`.
  */
@@ -545,7 +696,7 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
   const driveModeObj = asRecord(telem.driveMode);
   const locObj = asRecord(telem.location);
   const hvacObj = asRecord(telem.hvac);
-  const tripObj = asRecord(data.lastTripInfo);
+  const tripObj = asRecord(data.lastTripInfo) ?? asRecord(telem.lastTripInfo);
 
   const vehicleMeasuredAtMs = findPublishTimestampMs(root, data, telem, [
     tpmsSensorsObj,
@@ -555,6 +706,9 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
     batteryObj,
     vehStatusObj,
     locObj,
+    odoObj,
+    battPowerObj,
+    rangeObj,
   ]);
   if (vehicleMeasuredAtMs === null || vehicleMeasuredAtMs <= 0) {
     throw new TelemetryParseError(
@@ -563,7 +717,7 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
     );
   }
 
-  const { powerState, isReadyToDrive, speedKmh } = parseDrivingReadiness(telem, vehStatusObj);
+  let { powerState, isReadyToDrive, speedKmh } = parseDrivingReadiness(telem, vehStatusObj);
 
   // Odometer (keep 0.001 km resolution from meter odometerValue for reliable trip deduplication)
   let odometerKm: number | null = null;
@@ -670,12 +824,20 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
   const fanSpeed =
     rawFan !== null && rawFan >= 0 && rawFan <= 10 ? Math.round(rawFan) : null;
 
-  // Completed trip summary: strictly from lastTripInfo.currentTrip (NEVER myTrip / lastChargeTrip),
-  // and ONLY emitted when confirmed parked (isReadyToDrive === false and speed === 0).
-  const isConfirmedParked = isReadyToDrive === false && (speedKmh === null || speedKmh === 0);
-  const curTripObj = asRecord(tripObj?.currentTrip);
-  const lastCompletedTrip = isConfirmedParked
-    ? parseCurrentTripSummary(curTripObj, odometerKm, latitude, longitude)
+  // Completed trip summary: strictly from lastTripInfo.currentTrip (NEVER myTrip / lastChargeTrip).
+  // `lastCompletedTrip` stays gated on confirmed parked for strict parser callers;
+  // `reportedCurrentTrip` lets the stateful polling engine track progress and ingest when parked.
+  // Both reject cumulative / never-reset counters via `isPlausibleSingleTripSummary`.
+  const tripContentObj = asRecord(tripObj?.content);
+  const curTripObj = asRecord(tripObj?.currentTrip) ?? asRecord(tripContentObj?.currentTrip);
+  const chargeTripObj = asRecord(tripObj?.lastChargeTrip) ?? asRecord(tripContentObj?.lastChargeTrip);
+  const myTripObj = asRecord(tripObj?.myTrip) ?? asRecord(tripContentObj?.myTrip);
+
+  const rawCurrentTrip = parseCurrentTripSummary(curTripObj, odometerKm, latitude, longitude);
+  const rawLastChargeTrip = parseCurrentTripSummary(chargeTripObj, odometerKm, latitude, longitude);
+  const rawMyTrip = parseCurrentTripSummary(myTripObj, odometerKm, latitude, longitude);
+  const parsedCurrentTrip = isPlausibleSingleTripSummary(rawCurrentTrip, odometerKm)
+    ? rawCurrentTrip
     : null;
 
   // Read-only vehicle health & charging summary fields (strictly non-fabricated; null when absent)
@@ -688,6 +850,33 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
       'value',
     ]) ?? searchNumberRecursive(telem, ['batteryStateOfChargeValue', 'batterySoc', 'soc']);
   const batterySoc = rawSoc !== null && rawSoc >= 0 && rawSoc <= 100 ? Math.round(rawSoc) : null;
+  const batterySocRaw =
+    rawSoc !== null && rawSoc >= 0 && rawSoc <= 100 ? Number(rawSoc.toFixed(2)) : null;
+
+  const rawCapKwh = searchNumberRecursive(batteryObj, [
+    'batteryTotalEnergyValue',
+    'batteryTotalEnergy',
+    'totalCapacity',
+    'capacity',
+    'nominalCapacity',
+  ]);
+  const batteryCapacityKwh =
+    rawCapKwh !== null && rawCapKwh >= 30 && rawCapKwh <= 150
+      ? Number(rawCapKwh.toFixed(2))
+      : null;
+
+  const rawEnergyKwh = searchNumberRecursive(batteryObj, [
+    'batteryRemainingEnergyValue',
+    'batteryRemainingEnergy',
+    'remainingEnergyValue',
+    'remainingEnergy',
+    'availableEnergy',
+    'batteryEnergyValue',
+  ]);
+  const batteryEnergyKwh =
+    rawEnergyKwh !== null && rawEnergyKwh >= 0 && rawEnergyKwh <= 150
+      ? Number(rawEnergyKwh.toFixed(2))
+      : null;
 
   const rawRange =
     searchNumberRecursive(rangeObj, ['range', 'estimatedRange', 'estRange', 'vehicleRange', 'value']) ??
@@ -703,7 +892,11 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
   const rawChargeMode =
     searchStringRecursive(obcObj, ['chargeModeEnumValue', 'chargeMode', 'chargingMode']) ??
     searchStringRecursive(telem, ['chargeMode', 'chargingMode']);
-  const directCharging = searchBooleanRecursive(telem, ['isCharging', 'charging', 'chargingActive']);
+  const directCharging = searchBooleanWithExcludedKeys(
+    telem,
+    ['isCharging', 'charging', 'chargingActive'],
+    TRIP_AND_STATION_EXCLUDED_KEYS
+  );
   let isCharging: boolean | null = directCharging;
   if (isCharging === null && rawChargeMode) {
     const cmUpper = rawChargeMode.trim().toUpperCase();
@@ -712,7 +905,11 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
       cmUpper.includes('NO_CHARG') ||
       cmUpper.includes('DISCONNECT') ||
       cmUpper.includes('IDLE') ||
-      cmUpper.includes('NONE')
+      cmUpper.includes('NONE') ||
+      cmUpper.includes('STANDBY') ||
+      cmUpper.includes('STOPPED') ||
+      cmUpper.includes('COMPLETE') ||
+      cmUpper.includes('INACTIVE')
     ) {
       isCharging = false;
     } else if (cmUpper.includes('CHARG')) {
@@ -720,18 +917,49 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
     }
   }
   const rawPowerKw = isCharging
-    ? searchNumberRecursive(telem, ['chargePowerKw', 'chargingPower', 'chargePower', 'chargerPower', 'powerKw'])
+    ? searchNumberWithExcludedKeys(
+        telem,
+        ['chargePowerKw', 'chargingPower', 'chargePower', 'chargerPower', 'powerKw'],
+        TRIP_AND_STATION_EXCLUDED_KEYS
+      )
     : null;
   const chargePowerKw = rawPowerKw !== null && rawPowerKw > 0 && rawPowerKw <= 350 ? Number(rawPowerKw.toFixed(1)) : null;
 
-  const vStatRaw = searchStringRecursive(vehStatusObj, ['vehicleStatusValueEnum', 'vehicleStat', 'status']);
-  let isLocked: boolean | null = searchBooleanRecursive(vehStatusObj, ['isLocked', 'locked']);
+  // Charging implies stationary / parked when REST VehicleInfo omits explicit readiness & speed.
+  if (
+    isCharging === true &&
+    powerState === 'UNKNOWN' &&
+    isReadyToDrive === null &&
+    (speedKmh === null || speedKmh === 0)
+  ) {
+    powerState = 'PARKED';
+    isReadyToDrive = false;
+  }
+
+  const lastCompletedTrip =
+    isReadyToDrive === false && (speedKmh === null || speedKmh === 0) ? parsedCurrentTrip : null;
+
+  const secObj = asRecord(telem.security);
+  const vStatRaw =
+    searchStringRecursive(vehStatusObj, [
+      'vehicleStatusValueEnum',
+      'vehicleStat',
+      'status',
+      'centralLockStatus',
+      'doorLockStatus',
+      'lockStatus',
+    ]) ?? searchStringRecursive(secObj, ['centralLockStatus', 'doorLockStatus', 'lockStatus']);
+  let isLocked: boolean | null =
+    searchBooleanRecursive(vehStatusObj, ['isLocked', 'locked']) ??
+    searchBooleanRecursive(secObj, ['isLocked', 'locked']);
   if (isLocked === null && vStatRaw !== null) {
     const vUpper = vStatRaw.trim().toUpperCase();
-    if (vUpper.includes('UNLOCK') || vUpper.includes('OPEN')) {
-      isLocked = false;
-    } else if (vUpper.includes('LOCK')) {
-      isLocked = true;
+    if (!vUpper.includes('SNA') && !vUpper.includes('INIT')) {
+      if (vUpper.includes('UNLOCK') || vUpper.includes('OPEN')) {
+        isLocked = false;
+      } else if (vUpper.includes('LOCK') || vUpper.includes('CLOSED')) {
+        isLocked = true;
+      }
     }
   }
 
@@ -744,6 +972,9 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
     latitude,
     longitude,
     batterySoc,
+    batterySocRaw,
+    batteryCapacityKwh,
+    batteryEnergyKwh,
     estimatedRangeKm,
     isCharging,
     chargePowerKw,
@@ -756,5 +987,14 @@ export function parseToggVehicleInfoSample(jsonText: string): TelemetrySample {
     hvacAuto,
     fanSpeed,
     lastCompletedTrip,
+    reportedCurrentTrip: parsedCurrentTrip,
+    tripCounters:
+      rawCurrentTrip || rawLastChargeTrip || rawMyTrip
+        ? {
+            currentTrip: rawCurrentTrip,
+            lastChargeTrip: rawLastChargeTrip,
+            myTrip: rawMyTrip,
+          }
+        : null,
   };
 }

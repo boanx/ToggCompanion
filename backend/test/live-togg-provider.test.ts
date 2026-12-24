@@ -18,6 +18,7 @@ import {
   DRIVING_POLL_INTERVAL_MS,
   PARKED_POLL_INTERVAL_MS,
   listStoredTrips,
+  loadHistoricalCalibrationFeatures,
   runScheduledPollTick,
 } from '../src/polling/polling-engine.ts';
 import { handleFetch, handleScheduled } from '../src/index.ts';
@@ -29,6 +30,7 @@ const migrationPaths = [
   join(__dirname, '..', 'migrations', '0002_live_oauth_session.sql'),
   join(__dirname, '..', 'migrations', '0003_live_vehicle_snapshot.sql'),
   join(__dirname, '..', 'migrations', '0004_live_vehicle_config.sql'),
+  join(__dirname, '..', 'migrations', '0005_live_trip_tracking.sql'),
 ];
 
 function createMigratedDb(): LocalSqliteD1Database {
@@ -160,6 +162,40 @@ describe('Togg Cloud VehicleInfo Read-Only Parser', () => {
     assert.equal(drivingSample.powerState, 'DRIVING');
     assert.equal(drivingSample.speedKmh, 0);
     assert.equal(drivingSample.lastCompletedTrip, null);
+
+    // Cumulative / never-reset counter (real T10F payload: 6,637.92 km / 193h 48m at 6,667.488 km odometer)
+    // must be rejected from single-trip slots while kept in tripCounters for delta computation.
+    const cumulativeSample = parseToggVehicleInfoSample(
+      JSON.stringify({
+        data: {
+          timestamp: '2026-12-24T06:03:14Z',
+          telemetry: {
+            obcState: { content: { chargeMode: { chargeModeEnumValue: 'CHRGMODE_STANDBY' } } },
+            battery: { content: { batteryStateOfCharge: { batteryStateOfChargeValue: 81 } } },
+            vehicleRange: { content: { range: { estimatedRange: 367 } } },
+            odometerStatus: {
+              odometerStatusContent: {
+                odometer: { odometerValue: 6_667_488 },
+                outsideTemp: { outsideTempValue: 3.98 },
+                insideTemp: { insideTempValue: 25 },
+              },
+            },
+          },
+          lastTripInfo: {
+            currentTrip: {
+              distance: 6_637_920,
+              duration: { hours: 193, minutes: 48 },
+              avgConsumptions: 240,
+            },
+          },
+        },
+      })
+    );
+    assert.equal(cumulativeSample.lastCompletedTrip, null);
+    assert.equal(cumulativeSample.reportedCurrentTrip, null);
+    assert.equal(cumulativeSample.tripCounters?.currentTrip?.distanceKm, 6637.92);
+    assert.equal(cumulativeSample.tripCounters?.currentTrip?.durationMinutes, 11628);
+    assert.equal(cumulativeSample.tripCounters?.currentTrip?.averageConsumptionKwhPer100Km, 24);
   });
 });
 
@@ -604,6 +640,552 @@ describe('LiveToggCloudTelemetryProvider — Secrets, OAuth Rotation & Read-Only
     ).json()) as { liveSecretsConfigured: boolean; configSource: string };
     assert.equal(afterStatus.liveSecretsConfigured, false);
     assert.equal(afterStatus.configSource, 'none');
+
+    db.close();
+  });
+
+  it('detects DRIVING/PARKED via odometer delta without explicit readiness/speed, captures frozen-sleep trips, upgrades stopover continuations, and scores via thermal calibration after 12 live trips', async () => {
+    const db = createMigratedDb();
+    const baseMs = Date.UTC(2026, 11, 24, 6, 0, 0);
+
+    let nextPayload: Record<string, unknown> = {};
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/openid-connect/token')) {
+        const expSec = Math.floor((baseMs + 3600_000) / 1000);
+        return new Response(
+          JSON.stringify({
+            access_token: makeFakeJwt(expSec),
+            refresh_token: 'live-sim-rotated',
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify(nextPayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const makeVehicleInfo = (opts: {
+      timestampMs: number;
+      odometerMeters: number;
+      outsideTempC: number;
+      cabinTempC: number;
+      tripDistanceMeters: number;
+      tripMinutes: number;
+      tripAvgConsRaw: number;
+      chargeMode?: string;
+      statusEnum?: string;
+    }): Record<string, unknown> => ({
+      data: {
+        timestamp: opts.timestampMs,
+        telemetry: {
+          vehicleStatus: {
+            content: {
+              vehicleStat: { vehicleStatusValueEnum: opts.statusEnum ?? 'CLOSED' },
+            },
+          },
+          obcState: {
+            content: {
+              chargeMode: { chargeModeEnumValue: opts.chargeMode ?? 'CHRGMODE_STANDBY' },
+            },
+          },
+          battery: { content: { batteryStateOfCharge: { batteryStateOfChargeValue: 78 } } },
+          vehicleRange: { content: { range: { estimatedRange: 350 } } },
+          odometerStatus: {
+            odometerStatusContent: {
+              odometer: { odometerValue: opts.odometerMeters },
+              outsideTemp: { outsideTempValue: opts.outsideTempC },
+              insideTemp: { insideTempValue: opts.cabinTempC },
+            },
+          },
+        },
+        lastTripInfo: {
+          currentTrip: {
+            distance: opts.tripDistanceMeters,
+            duration: { hours: 0, minutes: opts.tripMinutes, seconds: 0 },
+            avgConsumptions: opts.tripAvgConsRaw,
+          },
+        },
+      },
+    });
+
+    const env: Env = {
+      DB: db,
+      TRIP_API_TOKEN: 'secret-readonly-token-1234',
+      TELEMETRY_PROVIDER: 'live',
+      TOGG_VIN: 'NL1T10F0000998877',
+      TOGG_REFRESH_TOKEN: 'live-sim-initial',
+    };
+    const provider = new LiveToggCloudTelemetryProvider(db, env, mockFetch);
+
+    // Tick 1: Parked baseline with CHRGMODE_STANDBY + CLOSED + prior currentTrip (no readiness/speed)
+    nextPayload = makeVehicleInfo({
+      timestampMs: baseMs,
+      odometerMeters: 6_600_000,
+      outsideTempC: 5.0,
+      cabinTempC: 18.0,
+      tripDistanceMeters: 12_000,
+      tripMinutes: 20,
+      tripAvgConsRaw: 175,
+    });
+    const t1 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 5_000 });
+    assert.equal(t1.outcome, 'POLLED_PARKED');
+    assert.equal(t1.drivingState, 'PARKED');
+    assert.notEqual(t1.recordedTripId, null);
+
+    const tripsRes1 = (await (
+      await handleFetch(
+        new Request('https://worker.example/api/v1/trips?limit=10', {
+          headers: { authorization: 'Bearer secret-readonly-token-1234' },
+        }),
+        env
+      )
+    ).json()) as {
+      status: {
+        latestVehicle: { isCharging: boolean | null; isLocked: boolean | null; drivingState: string } | null;
+      };
+    };
+    assert.equal(tripsRes1.status.latestVehicle?.isCharging, false);
+    assert.equal(tripsRes1.status.latestVehicle?.isLocked, true);
+    assert.equal(tripsRes1.status.latestVehicle?.drivingState, 'PARKED');
+
+    // Tick 2: Repeat parked poll 5 min later with same currentTrip -> deduplicated
+    nextPayload = makeVehicleInfo({
+      timestampMs: baseMs + 5 * 60_000,
+      odometerMeters: 6_600_000,
+      outsideTempC: 5.0,
+      cabinTempC: 18.0,
+      tripDistanceMeters: 12_000,
+      tripMinutes: 20,
+      tripAvgConsRaw: 175,
+    });
+    const t2 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 5 * 60_000 + 5_000 });
+    assert.equal(t2.outcome, 'POLLED_PARKED');
+    assert.equal(t2.recordedTripId, null);
+    assert.equal((await listStoredTrips(db, 10)).length, 1);
+
+    // Tick 3: Movement begins at 11 min (after Tick 2's 5-min parked interval) -> DRIVING (1-min cadence)
+    nextPayload = makeVehicleInfo({
+      timestampMs: baseMs + 11 * 60_000,
+      odometerMeters: 6_601_200,
+      outsideTempC: 4.0,
+      cabinTempC: 19.0,
+      tripDistanceMeters: 1_200,
+      tripMinutes: 1,
+      tripAvgConsRaw: 182,
+    });
+    const t3 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 11 * 60_000 + 5_000 });
+    assert.equal(t3.outcome, 'POLLED_DRIVING');
+    assert.equal(t3.nextPollAtMs, baseMs + 11 * 60_000 + 5_000 + DRIVING_POLL_INTERVAL_MS);
+
+    const obsAfterStart = await db
+      .prepare('SELECT driving_state FROM telemetry_observations ORDER BY vehicle_measured_at_ms DESC LIMIT 1')
+      .first<{ driving_state: string }>();
+    assert.equal(obsAfterStart?.driving_state, 'DRIVING');
+
+    // Tick 4: Moving (+2.0 km) -> stays DRIVING
+    nextPayload = makeVehicleInfo({
+      timestampMs: baseMs + 12 * 60_000,
+      odometerMeters: 6_603_200,
+      outsideTempC: 4.0,
+      cabinTempC: 20.0,
+      tripDistanceMeters: 3_200,
+      tripMinutes: 2,
+      tripAvgConsRaw: 178,
+    });
+    const t4 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 12 * 60_000 + 5_000 });
+    assert.equal(t4.outcome, 'POLLED_DRIVING');
+
+    // Tick 5: 2-min red-light stop (Δodo = 0, < 4 min stationary) -> MUST stay DRIVING
+    nextPayload = makeVehicleInfo({
+      timestampMs: baseMs + 14 * 60_000,
+      odometerMeters: 6_603_200,
+      outsideTempC: 4.0,
+      cabinTempC: 21.0,
+      tripDistanceMeters: 3_200,
+      tripMinutes: 4,
+      tripAvgConsRaw: 176,
+    });
+    const t5 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 14 * 60_000 + 5_000 });
+    assert.equal(t5.outcome, 'POLLED_DRIVING');
+
+    // Tick 6: Moving again to 8.0 km -> stays DRIVING
+    nextPayload = makeVehicleInfo({
+      timestampMs: baseMs + 16 * 60_000,
+      odometerMeters: 6_608_000,
+      outsideTempC: 4.5,
+      cabinTempC: 22.0,
+      tripDistanceMeters: 8_000,
+      tripMinutes: 6,
+      tripAvgConsRaw: 174,
+    });
+    const t6 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 16 * 60_000 + 5_000 });
+    assert.equal(t6.outcome, 'POLLED_DRIVING');
+
+    // Tick 7: Frozen timestamp >= 4 min after last driving sample -> transitions DRIVING -> PARKED & ingests trip!
+    const t7 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 20 * 60_000 + 10_000 });
+    assert.equal(t7.outcome, 'POLLED_PARKED');
+    assert.equal(t7.drivingState, 'PARKED');
+    assert.notEqual(t7.recordedTripId, null);
+
+    let trips = await listStoredTrips(db, 10);
+    assert.equal(trips.length, 2);
+    assert.equal(trips[0].distanceKm, 8.0);
+    assert.equal(trips[0].durationMinutes, 6);
+    assert.equal(trips[0].actualConsumptionKwhPer100Km, 17.4);
+    assert.equal(trips[0].efficiencyScore, null);
+    assert.equal(trips[0].dataStatusLabel, 'Kalibrasyon sürüyor');
+    assert.match(trips[0].hvacSummary, /^Kabin 19,0°C → 22,0°C · Dış ort\. /);
+
+    // Tick 8–9: Stopover continuation from same origin odometer (6600 km -> 6612 km) upgrades prior row instead of duplicating
+    nextPayload = makeVehicleInfo({
+      timestampMs: baseMs + 30 * 60_000,
+      odometerMeters: 6_612_000,
+      outsideTempC: 5.0,
+      cabinTempC: 22.5,
+      tripDistanceMeters: 12_000,
+      tripMinutes: 14,
+      tripAvgConsRaw: 169,
+    });
+    const t8 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 30 * 60_000 + 5_000 });
+    assert.equal(t8.outcome, 'POLLED_DRIVING');
+
+    const t9 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 34 * 60_000 + 10_000 });
+    assert.equal(t9.outcome, 'POLLED_PARKED');
+    assert.notEqual(t9.recordedTripId, null);
+
+    trips = await listStoredTrips(db, 10);
+    assert.equal(trips.length, 2, 'Continuation from same origin odometer must upgrade existing row');
+    assert.equal(trips[0].distanceKm, 12.0);
+    assert.equal(trips[0].durationMinutes, 14);
+    assert.equal(trips[0].actualConsumptionKwhPer100Km, 16.9);
+
+    // Seed 12 prior valid live thermal-fallback trips (satisfies MIN_EMPIRICAL_RESIDUALS=12 / MIN_NORMAL_RESIDUALS=10) -> next live trip must transition to 'Puanlandı'!
+    const historicalSamples = [
+      { d: 6.0, m: 12, c: 18.4, h: 12, outside: 6.0 },
+      { d: 10.5, m: 18, c: 17.6, h: 11, outside: 7.0 },
+      { d: 15.0, m: 22, c: 16.9, h: 10, outside: 8.5 },
+      { d: 22.0, m: 30, c: 16.2, h: 8, outside: 10.0 },
+      { d: 8.0, m: 15, c: 19.1, h: 14, outside: 4.0 },
+      { d: 18.0, m: 24, c: 17.0, h: 9, outside: 9.0 },
+      { d: 12.0, m: 20, c: 17.8, h: 13, outside: 5.5 },
+      { d: 25.0, m: 32, c: 16.5, h: 7, outside: 11.0 },
+      { d: 9.5, m: 16, c: 18.0, h: 11.5, outside: 6.5 },
+      { d: 14.0, m: 21, c: 17.3, h: 9.5, outside: 8.0 },
+      { d: 20.0, m: 27, c: 16.6, h: 8.5, outside: 9.5 },
+      { d: 7.0, m: 13, c: 18.7, h: 13.5, outside: 4.5 },
+    ];
+    for (let i = 0; i < historicalSamples.length; i += 1) {
+      const h = historicalSamples[i];
+      const startTs = baseMs - (i + 2) * 3600_000;
+      const endTs = startTs + h.m * 60_000;
+      await db
+        .prepare(
+          `INSERT INTO trips (
+             id, source_key, dedup_key, source_trip_id,
+             started_measured_at_ms, ended_measured_at_ms, recorded_at_ms,
+             duration_minutes, distance_km, actual_consumption_kwh_per_100km, avg_speed_kmh,
+             outside_temp_mean_c, cabin_temp_start_c, cabin_temp_end_c,
+             heating_degree_minutes, cooling_degree_minutes, warmup_cooldown_delta_c,
+             hvac_summary, hvac_segments_json,
+             observation_count, observation_coverage_ratio, hvac_coverage_ratio,
+             data_status_label, model_version, calibration_trip_count, captured_between_polls
+           ) VALUES (
+             ?, ?, ?, ?,
+             ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?,
+             ?, ?, ?,
+             ?, '[]',
+             10, 0.9, 0.0,
+             'Kalibrasyon sürüyor', 'v1.0-ridge-loocv', 0, 0
+           )`
+        )
+        .bind(
+          `seed-live-${i}`,
+          provider.sourceKey,
+          `seed-dedup-${i}`,
+          `seed-src-${i}`,
+          startTs,
+          endTs,
+          endTs,
+          h.m,
+          h.d,
+          h.c,
+          Number(((h.d / h.m) * 60).toFixed(1)),
+          h.outside,
+          18.0,
+          21.0,
+          h.h * h.m,
+          0,
+          3.0,
+          `Kabin 18,0°C → 21,0°C · Dış ort. ${h.outside.toFixed(1).replace('.', ',')}°C`
+        )
+        .run();
+    }
+
+    // New 6-min drive with 1-min observations -> >= 50% coverage -> scored!
+    const scoreBase = baseMs + 60 * 60_000;
+    for (let minute = 1; minute <= 5; minute += 1) {
+      nextPayload = makeVehicleInfo({
+        timestampMs: scoreBase + minute * 60_000,
+        odometerMeters: 6_612_000 + minute * 1_600,
+        outsideTempC: 8.0,
+        cabinTempC: 19.0 + minute * 0.5,
+        tripDistanceMeters: minute * 1_600,
+        tripMinutes: minute,
+        tripAvgConsRaw: 171,
+      });
+      const step = await runScheduledPollTick(db, provider, { nowMs: scoreBase + minute * 60_000 + 5_000 });
+      assert.equal(step.outcome, 'POLLED_DRIVING');
+    }
+
+    const scoredTick = await runScheduledPollTick(db, provider, {
+      nowMs: scoreBase + 9 * 60_000 + 10_000,
+    });
+    assert.equal(scoredTick.outcome, 'POLLED_PARKED');
+    assert.notEqual(scoredTick.recordedTripId, null);
+
+    const latestTrips = await listStoredTrips(db, 1);
+    assert.equal(latestTrips[0].dataStatusLabel, 'Puanlandı');
+    assert.ok(latestTrips[0].efficiencyScore !== null);
+
+    db.close();
+  });
+
+  it('replays real T10F cumulative currentTrip payloads: ignores unreset counter, calculates odometer+SoC trip, and withholds coarse short drives from calibration', async () => {
+    const db = createMigratedDb();
+    const baseMs = Date.UTC(2026, 11, 24, 6, 3, 0);
+    let nextPayload: Record<string, unknown> = {};
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/openid-connect/token')) {
+        const expSec = Math.floor((baseMs + 7200_000) / 1000);
+        return new Response(
+          JSON.stringify({
+            access_token: makeFakeJwt(expSec),
+            refresh_token: 't10f-replay-rotated',
+            expires_in: 7200,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify(nextPayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const makeRealShape = (opts: {
+      ts: number;
+      odoMeters: number;
+      soc: number;
+      rangeKm: number;
+      outC: number;
+      cabC: number;
+      curTripMeters: number;
+      curTripHours: number;
+      curTripMins: number;
+      curTripConsRaw: number;
+    }): Record<string, unknown> => ({
+      data: {
+        timestamp: opts.ts,
+        telemetry: {
+          obcState: { content: { chargeMode: { chargeModeEnumValue: 'CHRGMODE_STANDBY' } } },
+          battery: { content: { batteryStateOfCharge: { batteryStateOfChargeValue: opts.soc } } },
+          vehicleRange: { content: { range: { estimatedRange: opts.rangeKm } } },
+          odometerStatus: {
+            odometerStatusContent: {
+              odometer: { odometerValue: opts.odoMeters },
+              outsideTemp: { outsideTempValue: opts.outC },
+              insideTemp: { insideTempValue: opts.cabC },
+            },
+          },
+          location: {
+            content: {
+              latitude: { latitudeValue: 39.9 },
+              longitude: { longitudeValue: 32.7 },
+            },
+          },
+        },
+        lastTripInfo: {
+          currentTrip: {
+            distance: opts.curTripMeters,
+            duration: { hours: opts.curTripHours, minutes: opts.curTripMins },
+            avgConsumptions: opts.curTripConsRaw,
+          },
+        },
+      },
+    });
+
+    const env: Env = {
+      DB: db,
+      TELEMETRY_PROVIDER: 'live',
+      TOGG_VIN: 'NL1T10F0000887766',
+      TOGG_REFRESH_TOKEN: 't10f-replay-initial',
+    };
+    const provider = new LiveToggCloudTelemetryProvider(db, env, mockFetch);
+
+    // 1. Parked baseline at 6667.488 km with cumulative unflushed currentTrip (6637.92 km / 193h 48m / 24.0)
+    nextPayload = makeRealShape({
+      ts: baseMs,
+      odoMeters: 6_667_488,
+      soc: 81,
+      rangeKm: 367,
+      outC: 3.98,
+      cabC: 25,
+      curTripMeters: 6_637_920,
+      curTripHours: 193,
+      curTripMins: 48,
+      curTripConsRaw: 240,
+    });
+    const p0 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 5_000 });
+    assert.equal(p0.outcome, 'POLLED_PARKED');
+    assert.equal(p0.recordedTripId, null, 'Cumulative currentTrip must never be recorded as a parked trip');
+    assert.equal((await listStoredTrips(db, 10)).length, 0);
+
+    // 2. Drive 6667.488 -> 6677.697 km over ~29 min (1-min polls, SoC 81 -> 78, currentTrip unflushed)
+    const driveSteps = 29;
+    const startOdoM = 6_667_488;
+    const endOdoM = 6_677_697;
+    for (let i = 1; i <= driveSteps; i += 1) {
+      const frac = i / driveSteps;
+      const odoMeters =
+        i === 1
+          ? 6_668_288
+          : Math.round(startOdoM + (endOdoM - startOdoM) * frac);
+      const soc = i < 10 ? 81 : i < 19 ? 80 : i < 27 ? 79 : 78;
+      const ts = baseMs + (4 + i) * 60_000;
+      nextPayload = makeRealShape({
+        ts,
+        odoMeters,
+        soc,
+        rangeKm: Math.round(367 - 15 * frac),
+        outC: Number((4.0 + 1.5 * frac).toFixed(2)),
+        cabC: Number((26.0 + 3.0 * frac).toFixed(1)),
+        curTripMeters: 6_637_920,
+        curTripHours: 193,
+        curTripMins: 48,
+        curTripConsRaw: 240,
+      });
+      const step = await runScheduledPollTick(db, provider, { nowMs: ts + 5_000 });
+      assert.equal(step.outcome, 'POLLED_DRIVING');
+    }
+
+    const socRow = await db
+      .prepare('SELECT battery_soc FROM telemetry_observations ORDER BY vehicle_measured_at_ms DESC LIMIT 1')
+      .first<{ battery_soc: number | null }>();
+    assert.equal(socRow?.battery_soc, 78);
+
+    // Frozen poll >= 4 min after last driving tick transitions to PARKED & synthesizes trip from odo + SoC
+    const lastDriveTs = baseMs + (4 + driveSteps) * 60_000;
+    const parkTick = await runScheduledPollTick(db, provider, { nowMs: lastDriveTs + 4 * 60_000 + 10_000 });
+    assert.equal(parkTick.outcome, 'POLLED_PARKED');
+    assert.equal(parkTick.recordedTripId, 'odo-seg-666749-667770');
+
+    const tripsAfterDrive1 = await listStoredTrips(db, 10);
+    assert.equal(tripsAfterDrive1.length, 1);
+    assert.equal(tripsAfterDrive1[0].distanceKm, 10.21);
+    assert.ok(tripsAfterDrive1[0].durationMinutes >= 28 && tripsAfterDrive1[0].durationMinutes <= 32);
+    assert.ok(
+      Math.abs(tripsAfterDrive1[0].actualConsumptionKwhPer100Km - 24.98) < 0.05,
+      `Expected ~24.98 kWh/100km, got ${tripsAfterDrive1[0].actualConsumptionKwhPer100Km}`
+    );
+    assert.equal(tripsAfterDrive1[0].dataStatusLabel, 'Kalibrasyon sürüyor');
+    assert.match(tripsAfterDrive1[0].hvacSummary, /^Kabin /);
+
+    // 3. Short 1.64 km drive (6697.826 -> 6699.466 km, ΔSoC = 0 while cumulative currentTrip jumps +8.44 km)
+    const drive2Base = lastDriveTs + 20 * 60_000;
+    await db
+      .prepare(
+        `UPDATE poller_state
+         SET driving_state = 'PARKED', last_odometer_km = 6697.826, latest_snapshot_json = ?, next_poll_at_ms = 0
+         WHERE id = ?`
+      )
+      .bind(
+        JSON.stringify({
+          vehicleMeasuredAtMs: drive2Base,
+          drivingState: 'PARKED',
+          batterySoc: 71,
+          batterySocRaw: 71,
+          estimatedRangeKm: 295,
+          isCharging: false,
+          chargePowerKw: null,
+          lowVoltageSoc: 98,
+          isLocked: null,
+          odometerKm: 6697.826,
+          outsideTempC: 8.5,
+          cabinTempC: 25.5,
+          latitude: 39.9,
+          longitude: 32.7,
+          tripCounters: {
+            currentTrip: {
+              tripId: 'odo-33489-6689.53-11804-24.0',
+              endedAtMs: null,
+              durationMinutes: 11804,
+              distanceKm: 6689.53,
+              averageConsumptionKwhPer100Km: 24,
+            },
+          },
+        }),
+        provider.sourceKey
+      )
+      .run();
+
+    nextPayload = makeRealShape({
+      ts: drive2Base + 60_000,
+      odoMeters: 6_699_227,
+      soc: 71,
+      rangeKm: 295,
+      outC: 8.52,
+      cabC: 27,
+      curTripMeters: 6_689_530,
+      curTripHours: 196,
+      curTripMins: 44,
+      curTripConsRaw: 240,
+    });
+    const d2a = await runScheduledPollTick(db, provider, { nowMs: drive2Base + 65_000 });
+    assert.equal(d2a.outcome, 'POLLED_DRIVING');
+
+    nextPayload = makeRealShape({
+      ts: drive2Base + 120_000,
+      odoMeters: 6_699_466,
+      soc: 71,
+      rangeKm: 295,
+      outC: 8.52,
+      cabC: 24,
+      curTripMeters: 6_697_970,
+      curTripHours: 197,
+      curTripMins: 4,
+      curTripConsRaw: 240,
+    });
+    const d2b = await runScheduledPollTick(db, provider, { nowMs: drive2Base + 125_000 });
+    assert.equal(d2b.outcome, 'POLLED_DRIVING');
+
+    const d2Park = await runScheduledPollTick(db, provider, {
+      nowMs: drive2Base + 120_000 + 4 * 60_000 + 10_000,
+    });
+    assert.equal(d2Park.outcome, 'POLLED_PARKED');
+    assert.equal(d2Park.recordedTripId, 'odo-seg-669783-669947');
+
+    const shortTrip = (await listStoredTrips(db, 1))[0];
+    assert.equal(shortTrip.distanceKm, 1.64);
+    assert.equal(shortTrip.scoreWithheldReason, 'COARSE_ENERGY_RESOLUTION');
+    assert.equal(shortTrip.dataStatusLabel, 'Kısa sürüş (enerji çözünürlüğü düşük)');
+
+    const calFeatures = await loadHistoricalCalibrationFeatures(db, provider.sourceKey);
+    assert.ok(
+      calFeatures.every((f) => f.id !== 'odo-seg-669783-669947'),
+      'COARSE_ENERGY_RESOLUTION trip must be excluded from calibration features'
+    );
+    assert.ok(
+      calFeatures.some((f) => f.id === 'odo-seg-666749-667770'),
+      'Measured odometer+SoC trip must be included in calibration features'
+    );
 
     db.close();
   });

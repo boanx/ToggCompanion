@@ -231,7 +231,12 @@ function scoreCssClass(score) {
 
 function statusPillClass(trip) {
   if (trip.efficiencyScore !== null) return 'pill pill-green';
-  if (trip.scoreWithheldReason === 'INSUFFICIENT_HVAC_DATA') return 'pill pill-amber';
+  if (
+    trip.scoreWithheldReason === 'INSUFFICIENT_HVAC_DATA' ||
+    trip.scoreWithheldReason === 'COARSE_ENERGY_RESOLUTION'
+  ) {
+    return 'pill pill-amber';
+  }
   return 'pill pill-muted';
 }
 
@@ -366,9 +371,15 @@ async function selectTrip(tripId) {
       ? ' · Gizleme nedeni: Klima verisi yetersiz'
       : t.scoreWithheldReason === 'INSUFFICIENT_CALIBRATION'
         ? ' · Gizleme nedeni: Kalibrasyon sürüyor'
-        : '';
+        : t.scoreWithheldReason === 'COARSE_ENERGY_RESOLUTION'
+          ? ' · Gizleme nedeni: Kısa sürüş (enerji çözünürlüğü düşük)'
+          : '';
+  const covRatio =
+    t.hvacCoverageRatio && t.hvacCoverageRatio > 0
+      ? t.hvacCoverageRatio
+      : t.observationCoverageRatio || 0;
   document.getElementById('detail-audit-footer').textContent =
-    `Model: ${t.modelVersion} · Klima gözlem kapsamı: %${Math.round((t.hvacCoverageRatio || 0) * 100)} (${t.observationCount} örnek) · Kalibrasyon kümesi: ${t.calibrationTripCount} yolculuk${withheldText}`;
+    `Model: ${t.modelVersion} · Gözlem kapsamı: %${Math.round(covRatio * 100)} (${t.observationCount} örnek) · Kalibrasyon kümesi: ${t.calibrationTripCount} yolculuk${withheldText}`;
 }
 
 function renderDistributionSection(trip, dist) {

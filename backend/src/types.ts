@@ -77,10 +77,19 @@ export interface CompletedTripSummary {
   endLongitude?: number | null;
 }
 
+export interface TripCountersSnapshot {
+  currentTrip?: CompletedTripSummary | null;
+  lastChargeTrip?: CompletedTripSummary | null;
+  myTrip?: CompletedTripSummary | null;
+}
+
 export interface VehicleQuickSnapshot {
   vehicleMeasuredAtMs: number;
   drivingState: CanonicalDrivingState;
   batterySoc: number | null;
+  batterySocRaw?: number | null;
+  batteryCapacityKwh?: number | null;
+  batteryEnergyKwh?: number | null;
   estimatedRangeKm: number | null;
   isCharging: boolean | null;
   chargePowerKw: number | null;
@@ -91,6 +100,7 @@ export interface VehicleQuickSnapshot {
   cabinTempC: number | null;
   latitude: number | null;
   longitude: number | null;
+  tripCounters?: TripCountersSnapshot | null;
 }
 
 export interface TelemetrySample {
@@ -106,6 +116,9 @@ export interface TelemetrySample {
   latitude?: number | null;
   longitude?: number | null;
   batterySoc?: number | null;
+  batterySocRaw?: number | null;
+  batteryCapacityKwh?: number | null;
+  batteryEnergyKwh?: number | null;
   estimatedRangeKm?: number | null;
   isCharging?: boolean | null;
   chargePowerKw?: number | null;
@@ -122,6 +135,10 @@ export interface TelemetrySample {
   fanSpeed: number | null;
   /** Latest completed trip summary retained by the source, if any. */
   lastCompletedTrip: CompletedTripSummary | null;
+  /** Latest vehicle-reported plausible single currentTrip summary regardless of parked confirmation, when available. */
+  reportedCurrentTrip?: CompletedTripSummary | null;
+  /** Raw monotonic trip computer counters from lastTripInfo for delta-based trip calculation. */
+  tripCounters?: TripCountersSnapshot | null;
 }
 
 export interface PollRequestOptions {
@@ -176,7 +193,8 @@ export type ScoringMethod = 'NORMAL_CDF' | 'EMPIRICAL_PERCENTILE';
 
 export type ScoreWithheldReason =
   | 'INSUFFICIENT_HVAC_DATA'
-  | 'INSUFFICIENT_CALIBRATION';
+  | 'INSUFFICIENT_CALIBRATION'
+  | 'COARSE_ENERGY_RESOLUTION';
 
 export interface StoredTripRecord {
   id: string;

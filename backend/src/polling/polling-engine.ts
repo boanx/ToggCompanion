@@ -9,6 +9,7 @@ import type {
   StoredTripRecord,
   TelemetryProvider,
   TelemetrySample,
+  TripCountersSnapshot,
   VehicleQuickSnapshot,
 } from '../types.ts';
 import {
@@ -29,6 +30,35 @@ import {
 export const PARKED_POLL_INTERVAL_MS = 5 * 60_000;
 export const DRIVING_POLL_INTERVAL_MS = 1 * 60_000;
 export const LEASE_TTL_MS = 45_000;
+export const MOVEMENT_ODOMETER_THRESHOLD_KM = 0.03;
+export const STATIONARY_PARK_CONFIRM_MS = 4 * 60_000;
+export const MAX_FRESH_DRIVING_SAMPLE_AGE_MS = 4 * 60_000;
+
+interface ActiveDriveSessionState {
+  startMeasuredAtMs: number;
+  firstMovingMeasuredAtMs: number | null;
+  lastMovingMeasuredAtMs: number | null;
+  startOdometerKm: number | null;
+  lastOdometerKm: number | null;
+  startBatterySoc: number | null;
+  lastBatterySoc: number | null;
+  startBatteryEnergyKwh: number | null;
+  lastBatteryEnergyKwh: number | null;
+  batteryCapacityKwh: number | null;
+  startEstimatedRangeKm: number | null;
+  lastEstimatedRangeKm: number | null;
+  startLat: number | null;
+  startLon: number | null;
+  lastLat: number | null;
+  lastLon: number | null;
+  baselineCounters: TripCountersSnapshot | null;
+  latestReportedCurrentTrip: CompletedTripSummary | null;
+}
+
+interface ResolvedTripCandidate {
+  summary: CompletedTripSummary;
+  isMeasuredConsumption: boolean;
+}
 
 export interface PollTickOutcome {
   outcome:
@@ -59,6 +89,10 @@ interface PollerStateRow {
   active_drive_started_measured_at_ms: number | null;
   active_drive_start_lat: number | null;
   active_drive_start_lon: number | null;
+  last_odometer_km: number | null;
+  last_moving_measured_at_ms: number | null;
+  pending_trip_json: string | null;
+  latest_snapshot_json: string | null;
   last_error_code: string | null;
   updated_at_ms: number;
 }
@@ -189,53 +223,170 @@ export async function runScheduledPollTick(
   const isFresh = lastMeasured === null || sample.vehicleMeasuredAtMs > lastMeasured;
   const isDelayedOutOfOrder = lastMeasured !== null && sample.vehicleMeasuredAtMs < lastMeasured;
 
+  const prevSnapshot = parseQuickSnapshot(current.latest_snapshot_json);
+  const prevOdo =
+    current.last_odometer_km !== null && current.last_odometer_km !== undefined
+      ? Number(current.last_odometer_km)
+      : prevSnapshot?.odometerKm ?? null;
+  const curOdo =
+    sample.odometerKm !== null && sample.odometerKm !== undefined && Number.isFinite(sample.odometerKm)
+      ? Number(sample.odometerKm)
+      : null;
+  const odoDeltaKm =
+    prevOdo !== null && curOdo !== null ? curOdo - prevOdo : null;
+  const sampleAgeMs = Math.max(0, nowMs - sample.vehicleMeasuredAtMs);
+  const movedSincePrev =
+    isFresh &&
+    sample.isCharging !== true &&
+    sample.isReadyToDrive !== false &&
+    odoDeltaKm !== null &&
+    odoDeltaKm >= MOVEMENT_ODOMETER_THRESHOLD_KM;
+
   const sampleState = classifyDrivingState(sample, current.driving_state);
 
-  // Store observation with vehicle_measured_at_ms strictly separated from received_at_ms (nowMs).
-  // Exact duplicate vehicle_measured_at_ms is ignored via UNIQUE(source_key, vehicle_measured_at_ms).
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO telemetry_observations (
-         source_key, vehicle_measured_at_ms, received_at_ms, driving_state,
-         speed_kmh, odometer_km, latitude, longitude,
-         outside_temp_c, cabin_temp_c, setpoint_temp_c,
-         hvac_active, hvac_auto, fan_speed
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      stateId,
-      sample.vehicleMeasuredAtMs,
-      nowMs,
-      sampleState,
-      sample.speedKmh ?? null,
-      sample.odometerKm ?? null,
-      sample.latitude ?? null,
-      sample.longitude ?? null,
-      sample.outsideTempC ?? null,
-      sample.cabinTempC ?? null,
-      sample.setpointTempC ?? null,
-      boolToNullableInt(sample.hvacActive),
-      boolToNullableInt(sample.hvacAuto),
-      sample.fanSpeed ?? null
-    )
-    .run();
-
   if (!isFresh) {
-    // Stale or delayed sample: NEVER treat as confirming parking and never move last_vehicle_measured_at_ms backwards.
-    let recordedTripId: string | null = null;
-    let seenKey = current.last_seen_completed_key;
-    if (sample.lastCompletedTrip && !isDelayedOutOfOrder) {
-      const res = await ingestCompletedTripIfNew(
+    // Store observation without overwriting driving_state backwards for delayed packets.
+    await insertObservation(db, stateId, sample, nowMs, sampleState);
+
+    // Case A: Vehicle went to sleep after driving (frozen timestamp >= 4 min while DRIVING).
+    const frozenAfterDriving =
+      !isDelayedOutOfOrder &&
+      current.driving_state === 'DRIVING' &&
+      lastMeasured !== null &&
+      nowMs - lastMeasured >= STATIONARY_PARK_CONFIRM_MS &&
+      sample.isReadyToDrive !== true;
+
+    if (frozenAfterDriving) {
+      let recordedTripId: string | null = null;
+      let seenKey = current.last_seen_completed_key;
+      const activeSession = parseActiveDriveSession(current.pending_trip_json, current);
+      const resolved = await resolveCompletedTripForPark(
         db,
         stateId,
-        sample.lastCompletedTrip,
-        sample.vehicleMeasuredAtMs,
-        nowMs,
-        current,
-        false
+        activeSession,
+        sample,
+        curOdo,
+        prevOdo
       );
-      recordedTripId = res.tripId;
-      if (res.dedupKey) seenKey = res.dedupKey;
+
+      if (resolved) {
+        const res = await ingestCompletedTripIfNew(
+          db,
+          stateId,
+          resolved.summary,
+          sample.vehicleMeasuredAtMs,
+          nowMs,
+          current,
+          false,
+          curOdo ?? prevOdo,
+          sample,
+          provider.providerKind,
+          resolved.isMeasuredConsumption
+        );
+        recordedTripId = res.tripId;
+        if (res.dedupKey) seenKey = res.dedupKey;
+      }
+
+      const nextPollAtMs = nowMs + PARKED_POLL_INTERVAL_MS;
+      const parkedSnapshot = buildQuickSnapshot(sample, 'PARKED', curOdo ?? prevOdo);
+
+      await db
+        .prepare(
+          `UPDATE poller_state
+           SET driving_state = 'PARKED',
+               consecutive_failures = 0,
+               last_success_receipt_at_ms = ?,
+               last_seen_completed_key = ?,
+               active_drive_started_measured_at_ms = NULL,
+               active_drive_start_lat = NULL,
+               active_drive_start_lon = NULL,
+               last_odometer_km = ?,
+               last_moving_measured_at_ms = NULL,
+               pending_trip_json = NULL,
+               latest_snapshot_json = ?,
+               next_poll_at_ms = ?,
+               lease_owner = NULL,
+               lease_expires_at_ms = 0,
+               last_error_code = NULL,
+               updated_at_ms = ?
+           WHERE id = ? AND lease_owner = ?`
+        )
+        .bind(
+          nowMs,
+          seenKey,
+          curOdo ?? prevOdo,
+          JSON.stringify(parkedSnapshot),
+          nextPollAtMs,
+          nowMs,
+          stateId,
+          workerId
+        )
+        .run();
+
+      return {
+        outcome: 'POLLED_PARKED',
+        providerCalled: true,
+        drivingState: 'PARKED',
+        nextPollAtMs,
+        recordedTripId,
+      };
+    }
+
+    // Case B: Stale or delayed sample while already parked/unknown (or brief traffic stop < 4 min).
+    let recordedTripId: string | null = null;
+    let seenKey = current.last_seen_completed_key;
+    if (!isDelayedOutOfOrder) {
+      if (prevOdo !== null && curOdo !== null) {
+        if (current.driving_state !== 'DRIVING' && curOdo - prevOdo >= 0.30) {
+          const betweenSession = buildBetweenPollSession(prevSnapshot, sample, prevOdo, curOdo);
+          const resolved = await resolveCompletedTripForPark(
+            db,
+            stateId,
+            betweenSession,
+            sample,
+            curOdo,
+            prevOdo
+          );
+          if (resolved) {
+            const res = await ingestCompletedTripIfNew(
+              db,
+              stateId,
+              resolved.summary,
+              sample.vehicleMeasuredAtMs,
+              nowMs,
+              current,
+              true,
+              curOdo,
+              sample,
+              provider.providerKind,
+              resolved.isMeasuredConsumption
+            );
+            recordedTripId = res.tripId;
+            if (res.dedupKey) seenKey = res.dedupKey;
+          }
+        }
+      } else {
+        const staleSummary =
+          sample.lastCompletedTrip ??
+          (sample.isReadyToDrive === null ? sample.reportedCurrentTrip ?? null : null);
+        if (staleSummary) {
+          const res = await ingestCompletedTripIfNew(
+            db,
+            stateId,
+            staleSummary,
+            sample.vehicleMeasuredAtMs,
+            nowMs,
+            current,
+            current.driving_state !== 'DRIVING',
+            curOdo ?? prevOdo,
+            sample,
+            provider.providerKind,
+            true
+          );
+          recordedTripId = res.tripId;
+          if (res.dedupKey) seenKey = res.dedupKey;
+        }
+      }
     }
 
     const effectiveState: CanonicalDrivingState =
@@ -269,49 +420,213 @@ export async function runScheduledPollTick(
     };
   }
 
-  // Fresh sample! Determine driving state transition and next poll cadence.
-  const nextDrivingState: CanonicalDrivingState =
-    sampleState === 'UNKNOWN'
-      ? current.driving_state === 'DRIVING'
-        ? 'DRIVING'
-        : 'PARKED'
-      : sampleState;
+  // Fresh sample! Resolve driving vs parked state using explicit flags first, then odometer delta.
+  const explicitParkedPower =
+    sample.powerState === 'PARKED' ||
+    sample.powerState === 'SLEEP' ||
+    sample.powerState === 'DEEP_SLEEP' ||
+    sample.powerState === 'IGNITION_OFF';
+
+  let nextDrivingState: CanonicalDrivingState;
+  if (sample.isReadyToDrive === true || (sample.speedKmh !== null && sample.speedKmh > 0)) {
+    nextDrivingState = 'DRIVING';
+  } else if (
+    sample.isReadyToDrive === false ||
+    sample.isCharging === true ||
+    explicitParkedPower ||
+    ((sample.powerState === 'ACCESSORY' || sample.powerState === 'ON') &&
+      sample.isReadyToDrive === false)
+  ) {
+    nextDrivingState = 'PARKED';
+  } else if (sampleState === 'DRIVING' && current.driving_state !== 'DRIVING') {
+    nextDrivingState = 'DRIVING';
+  } else if (movedSincePrev) {
+    nextDrivingState =
+      sampleAgeMs >= MAX_FRESH_DRIVING_SAMPLE_AGE_MS ? 'PARKED' : 'DRIVING';
+  } else if (current.driving_state === 'DRIVING') {
+    if (curOdo !== null && prevOdo !== null) {
+      const lastMoveRef =
+        current.last_moving_measured_at_ms !== null &&
+        current.last_moving_measured_at_ms !== undefined
+          ? Number(current.last_moving_measured_at_ms)
+          : current.active_drive_started_measured_at_ms !== null
+            ? Number(current.active_drive_started_measured_at_ms)
+            : sample.vehicleMeasuredAtMs;
+      const stationaryMs = sample.vehicleMeasuredAtMs - lastMoveRef;
+      nextDrivingState =
+        stationaryMs >= STATIONARY_PARK_CONFIRM_MS ? 'PARKED' : 'DRIVING';
+    } else {
+      nextDrivingState = 'DRIVING';
+    }
+  } else {
+    nextDrivingState = 'PARKED';
+  }
+
+  // Store observation with resolved nextDrivingState so in-trip samples are marked DRIVING.
+  await insertObservation(db, stateId, sample, nowMs, nextDrivingState);
 
   let activeDriveStartMs = current.active_drive_started_measured_at_ms;
   let activeStartLat = current.active_drive_start_lat;
   let activeStartLon = current.active_drive_start_lon;
+  let lastMovingMs =
+    current.last_moving_measured_at_ms !== null && current.last_moving_measured_at_ms !== undefined
+      ? Number(current.last_moving_measured_at_ms)
+      : null;
+  let pendingTripJson = current.pending_trip_json;
   let lastSeenKey = current.last_seen_completed_key;
   let recordedTripId: string | null = null;
 
   if (nextDrivingState === 'DRIVING') {
-    if (current.driving_state !== 'DRIVING' || activeDriveStartMs === null) {
-      activeDriveStartMs = sample.vehicleMeasuredAtMs;
-      activeStartLat = sample.latitude ?? null;
-      activeStartLon = sample.longitude ?? null;
+    const existingSession =
+      current.driving_state === 'DRIVING'
+        ? parseActiveDriveSession(current.pending_trip_json, current)
+        : null;
+
+    let session: ActiveDriveSessionState;
+    if (!existingSession) {
+      let computedStartMs: number;
+      if (
+        sample.reportedCurrentTrip &&
+        sample.reportedCurrentTrip.durationMinutes > 0 &&
+        prevSnapshot
+      ) {
+        computedStartMs = Math.max(
+          prevSnapshot.vehicleMeasuredAtMs,
+          sample.vehicleMeasuredAtMs -
+            Math.round(sample.reportedCurrentTrip.durationMinutes * 60_000)
+        );
+      } else if (movedSincePrev && odoDeltaKm !== null && odoDeltaKm > 0) {
+        const leadInMs = Math.min(
+          5 * 60_000,
+          Math.max(60_000, Math.round((odoDeltaKm / 35) * 3_600_000))
+        );
+        computedStartMs =
+          prevSnapshot && prevSnapshot.vehicleMeasuredAtMs < sample.vehicleMeasuredAtMs
+            ? Math.max(prevSnapshot.vehicleMeasuredAtMs, sample.vehicleMeasuredAtMs - leadInMs)
+            : sample.vehicleMeasuredAtMs - leadInMs;
+      } else {
+        computedStartMs = sample.vehicleMeasuredAtMs;
+      }
+
+      const startLat = prevSnapshot?.latitude ?? sample.latitude ?? null;
+      const startLon = prevSnapshot?.longitude ?? sample.longitude ?? null;
+      const startSoc =
+        prevSnapshot?.batterySocRaw ??
+        prevSnapshot?.batterySoc ??
+        sample.batterySocRaw ??
+        sample.batterySoc ??
+        null;
+      const startEnergy = prevSnapshot?.batteryEnergyKwh ?? sample.batteryEnergyKwh ?? null;
+      const startRange = prevSnapshot?.estimatedRangeKm ?? sample.estimatedRangeKm ?? null;
+      const cap = sample.batteryCapacityKwh ?? prevSnapshot?.batteryCapacityKwh ?? null;
+      const sampleSoc = sample.batterySocRaw ?? sample.batterySoc ?? null;
+
+      session = {
+        startMeasuredAtMs: computedStartMs,
+        firstMovingMeasuredAtMs: sample.vehicleMeasuredAtMs,
+        lastMovingMeasuredAtMs: sample.vehicleMeasuredAtMs,
+        startOdometerKm: prevOdo ?? curOdo,
+        lastOdometerKm: curOdo ?? prevOdo,
+        startBatterySoc: startSoc,
+        lastBatterySoc: sampleSoc ?? startSoc,
+        startBatteryEnergyKwh: startEnergy,
+        lastBatteryEnergyKwh: sample.batteryEnergyKwh ?? startEnergy,
+        batteryCapacityKwh: cap,
+        startEstimatedRangeKm: startRange,
+        lastEstimatedRangeKm: sample.estimatedRangeKm ?? startRange,
+        startLat,
+        startLon,
+        lastLat: sample.latitude ?? startLat,
+        lastLon: sample.longitude ?? startLon,
+        baselineCounters: prevSnapshot?.tripCounters ?? sample.tripCounters ?? null,
+        latestReportedCurrentTrip: sample.reportedCurrentTrip ?? null,
+      };
+    } else {
+      const sampleSoc = sample.batterySocRaw ?? sample.batterySoc ?? null;
+      session = {
+        ...existingSession,
+        lastMovingMeasuredAtMs:
+          movedSincePrev || existingSession.lastMovingMeasuredAtMs === null
+            ? sample.vehicleMeasuredAtMs
+            : existingSession.lastMovingMeasuredAtMs,
+        lastOdometerKm: curOdo ?? existingSession.lastOdometerKm,
+        lastBatterySoc: sampleSoc ?? existingSession.lastBatterySoc,
+        lastBatteryEnergyKwh: sample.batteryEnergyKwh ?? existingSession.lastBatteryEnergyKwh,
+        batteryCapacityKwh: sample.batteryCapacityKwh ?? existingSession.batteryCapacityKwh,
+        lastEstimatedRangeKm: sample.estimatedRangeKm ?? existingSession.lastEstimatedRangeKm,
+        lastLat: sample.latitude ?? existingSession.lastLat,
+        lastLon: sample.longitude ?? existingSession.lastLon,
+        latestReportedCurrentTrip:
+          sample.reportedCurrentTrip ?? existingSession.latestReportedCurrentTrip,
+      };
     }
+
+    activeDriveStartMs = session.startMeasuredAtMs;
+    activeStartLat = session.startLat;
+    activeStartLon = session.startLon;
+    lastMovingMs = session.lastMovingMeasuredAtMs;
+    pendingTripJson = JSON.stringify(session);
   } else if (nextDrivingState === 'PARKED') {
     const transitionedFromDriving = current.driving_state === 'DRIVING';
-    let summaryToProcess = sample.lastCompletedTrip;
-    if (!summaryToProcess && transitionedFromDriving && provider.fetchFinalTripSummary) {
-      try {
-        summaryToProcess = await callWithBoundedTimeout(
-          (signal) => provider.fetchFinalTripSummary!({ nowMs, timeoutMs, signal }),
-          timeoutMs
+    let resolved: ResolvedTripCandidate | null = null;
+
+    if (transitionedFromDriving) {
+      const activeSession = parseActiveDriveSession(current.pending_trip_json, current);
+      resolved = await resolveCompletedTripForPark(
+        db,
+        stateId,
+        activeSession,
+        sample,
+        curOdo,
+        prevOdo
+      );
+      if (!resolved && provider.fetchFinalTripSummary) {
+        try {
+          const fetched = await callWithBoundedTimeout(
+            (signal) => provider.fetchFinalTripSummary!({ nowMs, timeoutMs, signal }),
+            timeoutMs
+          );
+          if (fetched) {
+            resolved = { summary: fetched, isMeasuredConsumption: true };
+          }
+        } catch {
+          // Keep moving cleanly; summary will also be checked on subsequent parked polls.
+        }
+      }
+    } else if (prevOdo !== null && curOdo !== null) {
+      if (curOdo - prevOdo >= 0.30) {
+        const betweenSession = buildBetweenPollSession(prevSnapshot, sample, prevOdo, curOdo);
+        resolved = await resolveCompletedTripForPark(
+          db,
+          stateId,
+          betweenSession,
+          sample,
+          curOdo,
+          prevOdo
         );
-      } catch {
-        // Keep moving cleanly; summary will also be checked on subsequent parked polls.
+      }
+    } else {
+      const parkedDirect =
+        sample.lastCompletedTrip ??
+        (sample.isReadyToDrive === null ? sample.reportedCurrentTrip ?? null : null);
+      if (parkedDirect) {
+        resolved = { summary: parkedDirect, isMeasuredConsumption: true };
       }
     }
 
-    if (summaryToProcess) {
+    if (resolved) {
       const ingested = await ingestCompletedTripIfNew(
         db,
         stateId,
-        summaryToProcess,
+        resolved.summary,
         sample.vehicleMeasuredAtMs,
         nowMs,
         current,
-        !transitionedFromDriving
+        !transitionedFromDriving,
+        curOdo ?? prevOdo,
+        sample,
+        provider.providerKind,
+        resolved.isMeasuredConsumption
       );
       recordedTripId = ingested.tripId;
       if (ingested.dedupKey) {
@@ -322,27 +637,15 @@ export async function runScheduledPollTick(
     activeDriveStartMs = null;
     activeStartLat = null;
     activeStartLon = null;
+    lastMovingMs = null;
+    pendingTripJson = null;
   }
 
   const nextPollAtMs =
     nowMs +
     (nextDrivingState === 'DRIVING' ? DRIVING_POLL_INTERVAL_MS : PARKED_POLL_INTERVAL_MS);
 
-  const quickSnapshot: VehicleQuickSnapshot = {
-    vehicleMeasuredAtMs: sample.vehicleMeasuredAtMs,
-    drivingState: nextDrivingState,
-    batterySoc: sample.batterySoc ?? null,
-    estimatedRangeKm: sample.estimatedRangeKm ?? null,
-    isCharging: sample.isCharging ?? null,
-    chargePowerKw: sample.chargePowerKw ?? null,
-    lowVoltageSoc: sample.lowVoltageSoc ?? null,
-    isLocked: sample.isLocked ?? null,
-    odometerKm: sample.odometerKm ?? null,
-    outsideTempC: sample.outsideTempC ?? null,
-    cabinTempC: sample.cabinTempC ?? null,
-    latitude: sample.latitude ?? null,
-    longitude: sample.longitude ?? null,
-  };
+  const quickSnapshot = buildQuickSnapshot(sample, nextDrivingState, curOdo ?? prevOdo);
 
   await db
     .prepare(
@@ -358,6 +661,9 @@ export async function runScheduledPollTick(
            active_drive_started_measured_at_ms = ?,
            active_drive_start_lat = ?,
            active_drive_start_lon = ?,
+           last_odometer_km = ?,
+           last_moving_measured_at_ms = ?,
+           pending_trip_json = ?,
            latest_snapshot_json = ?,
            last_error_code = NULL,
            updated_at_ms = ?
@@ -372,6 +678,9 @@ export async function runScheduledPollTick(
       activeDriveStartMs,
       activeStartLat,
       activeStartLon,
+      curOdo ?? prevOdo,
+      lastMovingMs,
+      pendingTripJson,
       JSON.stringify(quickSnapshot),
       nowMs,
       stateId,
@@ -457,6 +766,481 @@ export function buildTripDedupKey(
   return `${sourceKey}:end:${endSec}:${distFixed}:${durFixed}:${consFixed}`;
 }
 
+async function insertObservation(
+  db: D1Database,
+  sourceKey: string,
+  sample: TelemetrySample,
+  nowMs: number,
+  drivingState: CanonicalDrivingState
+): Promise<void> {
+  // Store observation with vehicle_measured_at_ms strictly separated from received_at_ms (nowMs).
+  // Exact duplicate vehicle_measured_at_ms is ignored via UNIQUE(source_key, vehicle_measured_at_ms).
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO telemetry_observations (
+         source_key, vehicle_measured_at_ms, received_at_ms, driving_state,
+         speed_kmh, odometer_km, latitude, longitude,
+         outside_temp_c, cabin_temp_c, setpoint_temp_c,
+         hvac_active, hvac_auto, fan_speed, battery_soc
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      sourceKey,
+      sample.vehicleMeasuredAtMs,
+      nowMs,
+      drivingState,
+      sample.speedKmh ?? null,
+      sample.odometerKm ?? null,
+      sample.latitude ?? null,
+      sample.longitude ?? null,
+      sample.outsideTempC ?? null,
+      sample.cabinTempC ?? null,
+      sample.setpointTempC ?? null,
+      boolToNullableInt(sample.hvacActive),
+      boolToNullableInt(sample.hvacAuto),
+      sample.fanSpeed ?? null,
+      sample.batterySocRaw ?? sample.batterySoc ?? null
+    )
+    .run();
+}
+
+function buildQuickSnapshot(
+  sample: TelemetrySample,
+  drivingState: CanonicalDrivingState,
+  odometerKm: number | null
+): VehicleQuickSnapshot {
+  return {
+    vehicleMeasuredAtMs: sample.vehicleMeasuredAtMs,
+    drivingState,
+    batterySoc: sample.batterySoc ?? null,
+    batterySocRaw: sample.batterySocRaw ?? sample.batterySoc ?? null,
+    batteryCapacityKwh: sample.batteryCapacityKwh ?? null,
+    batteryEnergyKwh: sample.batteryEnergyKwh ?? null,
+    estimatedRangeKm: sample.estimatedRangeKm ?? null,
+    isCharging: sample.isCharging ?? null,
+    chargePowerKw: sample.chargePowerKw ?? null,
+    lowVoltageSoc: sample.lowVoltageSoc ?? null,
+    isLocked: sample.isLocked ?? null,
+    odometerKm,
+    outsideTempC: sample.outsideTempC ?? null,
+    cabinTempC: sample.cabinTempC ?? null,
+    latitude: sample.latitude ?? null,
+    longitude: sample.longitude ?? null,
+    tripCounters: sample.tripCounters ?? null,
+  };
+}
+
+function parseQuickSnapshot(raw: string | null | undefined): VehicleQuickSnapshot | null {
+  if (!raw || raw.trim().length === 0) return null;
+  try {
+    return JSON.parse(raw) as VehicleQuickSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+function parseActiveDriveSession(
+  raw: string | null | undefined,
+  state: PollerStateRow
+): ActiveDriveSessionState | null {
+  if (raw && raw.trim().length > 0) {
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>;
+      if (obj && typeof obj === 'object') {
+        if (typeof obj.startMeasuredAtMs === 'number' && Number.isFinite(obj.startMeasuredAtMs)) {
+          return obj as unknown as ActiveDriveSessionState;
+        }
+        // Backward compatibility with legacy CompletedTripSummary stored in pending_trip_json
+        if (
+          typeof obj.distanceKm === 'number' &&
+          Number.isFinite(obj.distanceKm) &&
+          typeof obj.durationMinutes === 'number' &&
+          Number.isFinite(obj.durationMinutes) &&
+          typeof obj.averageConsumptionKwhPer100Km === 'number' &&
+          Number.isFinite(obj.averageConsumptionKwhPer100Km)
+        ) {
+          const prevSnap = parseQuickSnapshot(state.latest_snapshot_json);
+          return {
+            startMeasuredAtMs:
+              state.active_drive_started_measured_at_ms ??
+              state.last_vehicle_measured_at_ms ??
+              Date.now(),
+            firstMovingMeasuredAtMs: state.active_drive_started_measured_at_ms ?? null,
+            lastMovingMeasuredAtMs: state.last_moving_measured_at_ms ?? null,
+            startOdometerKm: state.last_odometer_km ?? prevSnap?.odometerKm ?? null,
+            lastOdometerKm: state.last_odometer_km ?? prevSnap?.odometerKm ?? null,
+            startBatterySoc: prevSnap?.batterySocRaw ?? prevSnap?.batterySoc ?? null,
+            lastBatterySoc: prevSnap?.batterySocRaw ?? prevSnap?.batterySoc ?? null,
+            startBatteryEnergyKwh: prevSnap?.batteryEnergyKwh ?? null,
+            lastBatteryEnergyKwh: prevSnap?.batteryEnergyKwh ?? null,
+            batteryCapacityKwh: prevSnap?.batteryCapacityKwh ?? null,
+            startEstimatedRangeKm: prevSnap?.estimatedRangeKm ?? null,
+            lastEstimatedRangeKm: prevSnap?.estimatedRangeKm ?? null,
+            startLat: state.active_drive_start_lat ?? prevSnap?.latitude ?? null,
+            startLon: state.active_drive_start_lon ?? prevSnap?.longitude ?? null,
+            lastLat: prevSnap?.latitude ?? null,
+            lastLon: prevSnap?.longitude ?? null,
+            baselineCounters: prevSnap?.tripCounters ?? null,
+            latestReportedCurrentTrip: obj as unknown as CompletedTripSummary,
+          };
+        }
+      }
+    } catch {
+      // Fall through to poller_state columns below
+    }
+  }
+  if (state.active_drive_started_measured_at_ms !== null) {
+    const prevSnap = parseQuickSnapshot(state.latest_snapshot_json);
+    return {
+      startMeasuredAtMs: Number(state.active_drive_started_measured_at_ms),
+      firstMovingMeasuredAtMs: Number(state.active_drive_started_measured_at_ms),
+      lastMovingMeasuredAtMs:
+        state.last_moving_measured_at_ms !== null ? Number(state.last_moving_measured_at_ms) : null,
+      startOdometerKm: state.last_odometer_km ?? prevSnap?.odometerKm ?? null,
+      lastOdometerKm: state.last_odometer_km ?? prevSnap?.odometerKm ?? null,
+      startBatterySoc: prevSnap?.batterySocRaw ?? prevSnap?.batterySoc ?? null,
+      lastBatterySoc: prevSnap?.batterySocRaw ?? prevSnap?.batterySoc ?? null,
+      startBatteryEnergyKwh: prevSnap?.batteryEnergyKwh ?? null,
+      lastBatteryEnergyKwh: prevSnap?.batteryEnergyKwh ?? null,
+      batteryCapacityKwh: prevSnap?.batteryCapacityKwh ?? null,
+      startEstimatedRangeKm: prevSnap?.estimatedRangeKm ?? null,
+      lastEstimatedRangeKm: prevSnap?.estimatedRangeKm ?? null,
+      startLat: state.active_drive_start_lat ?? prevSnap?.latitude ?? null,
+      startLon: state.active_drive_start_lon ?? prevSnap?.longitude ?? null,
+      lastLat: prevSnap?.latitude ?? null,
+      lastLon: prevSnap?.longitude ?? null,
+      baselineCounters: prevSnap?.tripCounters ?? null,
+      latestReportedCurrentTrip: null,
+    };
+  }
+  return null;
+}
+
+function buildBetweenPollSession(
+  prevSnapshot: VehicleQuickSnapshot | null,
+  sample: TelemetrySample,
+  prevOdo: number,
+  curOdo: number
+): ActiveDriveSessionState {
+  const startMeasuredAtMs =
+    prevSnapshot && prevSnapshot.vehicleMeasuredAtMs < sample.vehicleMeasuredAtMs
+      ? prevSnapshot.vehicleMeasuredAtMs
+      : sample.vehicleMeasuredAtMs - 60_000;
+  return {
+    startMeasuredAtMs,
+    firstMovingMeasuredAtMs: sample.vehicleMeasuredAtMs,
+    lastMovingMeasuredAtMs: sample.vehicleMeasuredAtMs,
+    startOdometerKm: prevOdo,
+    lastOdometerKm: curOdo,
+    startBatterySoc:
+      prevSnapshot?.batterySocRaw ??
+      prevSnapshot?.batterySoc ??
+      sample.batterySocRaw ??
+      sample.batterySoc ??
+      null,
+    lastBatterySoc: sample.batterySocRaw ?? sample.batterySoc ?? null,
+    startBatteryEnergyKwh: prevSnapshot?.batteryEnergyKwh ?? null,
+    lastBatteryEnergyKwh: sample.batteryEnergyKwh ?? null,
+    batteryCapacityKwh: sample.batteryCapacityKwh ?? prevSnapshot?.batteryCapacityKwh ?? null,
+    startEstimatedRangeKm: prevSnapshot?.estimatedRangeKm ?? null,
+    lastEstimatedRangeKm: sample.estimatedRangeKm ?? null,
+    startLat: prevSnapshot?.latitude ?? null,
+    startLon: prevSnapshot?.longitude ?? null,
+    lastLat: sample.latitude ?? null,
+    lastLon: sample.longitude ?? null,
+    baselineCounters: prevSnapshot?.tripCounters ?? null,
+    latestReportedCurrentTrip: sample.reportedCurrentTrip ?? null,
+  };
+}
+
+function sameTripCounterValues(
+  a: CompletedTripSummary | null | undefined,
+  b: CompletedTripSummary | null | undefined
+): boolean {
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.distanceKm - b.distanceKm) < 0.05 &&
+    Math.abs(a.durationMinutes - b.durationMinutes) < 0.25 &&
+    Math.abs(a.averageConsumptionKwhPer100Km - b.averageConsumptionKwhPer100Km) < 0.05
+  );
+}
+
+function resolveUsableCapacityKwh(
+  explicitCapKwh: number | null,
+  startRangeKm: number | null,
+  startSoc: number | null,
+  endRangeKm: number | null,
+  endSoc: number | null
+): number {
+  if (explicitCapKwh !== null && Number.isFinite(explicitCapKwh) && explicitCapKwh >= 35 && explicitCapKwh <= 130) {
+    if (explicitCapKwh >= 87 && explicitCapKwh <= 90) return 85.0;
+    if (explicitCapKwh >= 51 && explicitCapKwh <= 54) return 50.0;
+    return Number((explicitCapKwh * 0.96).toFixed(2));
+  }
+  const pairs: Array<[number | null, number | null]> = [
+    [startRangeKm, startSoc],
+    [endRangeKm, endSoc],
+  ];
+  for (const [range, soc] of pairs) {
+    if (
+      range !== null &&
+      Number.isFinite(range) &&
+      range >= 40 &&
+      soc !== null &&
+      Number.isFinite(soc) &&
+      soc >= 20
+    ) {
+      return range / (soc / 100) >= 360 ? 85.0 : 50.0;
+    }
+  }
+  return 85.0;
+}
+
+async function resolveCompletedTripForPark(
+  db: D1Database,
+  sourceKey: string,
+  session: ActiveDriveSessionState | null,
+  sample: TelemetrySample,
+  curOdo: number | null,
+  prevOdo: number | null
+): Promise<ResolvedTripCandidate | null> {
+  const endOdoKm = curOdo ?? session?.lastOdometerKm ?? prevOdo;
+  const startOdoKm = session?.startOdometerKm ?? null;
+  const odoDeltaKm =
+    startOdoKm !== null && endOdoKm !== null ? Number((endOdoKm - startOdoKm).toFixed(3)) : null;
+
+  // Priority 1: Direct plausible per-trip summary from vehicle
+  const direct =
+    sample.lastCompletedTrip ??
+    sample.reportedCurrentTrip ??
+    session?.latestReportedCurrentTrip ??
+    null;
+
+  if (direct) {
+    if (odoDeltaKm === null) {
+      return { summary: direct, isMeasuredConsumption: true };
+    }
+    const baselineCurrent = session?.baselineCounters?.currentTrip ?? null;
+    const changedFromBaseline = !baselineCurrent || !sameTripCounterValues(direct, baselineCurrent);
+    if (changedFromBaseline) {
+      const tol = Math.max(1.5, odoDeltaKm * 0.30);
+      if (Math.abs(direct.distanceKm - odoDeltaKm) <= tol) {
+        return { summary: direct, isMeasuredConsumption: true };
+      }
+      if (direct.distanceKm > odoDeltaKm && endOdoKm !== null) {
+        const prevTrip = await db
+          .prepare(
+            `SELECT id, source_trip_id, distance_km, duration_minutes, ended_measured_at_ms
+             FROM trips
+             WHERE source_key = ?
+             ORDER BY ended_measured_at_ms DESC LIMIT 1`
+          )
+          .bind(sourceKey)
+          .first<{
+            id: string;
+            source_trip_id: string | null;
+            distance_km: number;
+            duration_minutes: number;
+            ended_measured_at_ms: number;
+          }>();
+        if (
+          prevTrip &&
+          typeof prevTrip.source_trip_id === 'string' &&
+          prevTrip.source_trip_id.startsWith('odo-') &&
+          !prevTrip.source_trip_id.startsWith('odo-seg-')
+        ) {
+          const parts = prevTrip.source_trip_id.split('-');
+          const prevBucket = parts.length >= 2 ? Number(parts[1]) : NaN;
+          if (Number.isFinite(prevBucket) && prevBucket > 0) {
+            const prevEndOdo = prevBucket / 5;
+            const prevOriginOdo = prevEndOdo - Number(prevTrip.distance_km);
+            const newOriginOdo = endOdoKm - direct.distanceKm;
+            const endedAtRef = direct.endedAtMs ?? sample.vehicleMeasuredAtMs;
+            if (
+              Math.abs(newOriginOdo - prevOriginOdo) <= 0.6 &&
+              endedAtRef - Number(prevTrip.ended_measured_at_ms) <= 6 * 3600_000 &&
+              Math.abs(direct.distanceKm - Number(prevTrip.distance_km) - odoDeltaKm) <= tol
+            ) {
+              return { summary: direct, isMeasuredConsumption: true };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Priority 2 & 3: Synthesize trip from odometer segment delta + counter/BMS/fallback consumption
+  if (startOdoKm === null || endOdoKm === null || odoDeltaKm === null || odoDeltaKm < 0.30) {
+    return null;
+  }
+
+  const startedAtMs = session ? session.startMeasuredAtMs : sample.vehicleMeasuredAtMs - 60_000;
+  const endedAtMs =
+    session &&
+    session.lastMovingMeasuredAtMs !== null &&
+    session.lastMovingMeasuredAtMs >= startedAtMs + 30_000
+      ? session.lastMovingMeasuredAtMs
+      : sample.vehicleMeasuredAtMs;
+  const durationMinutes = Math.max(1, Number(((endedAtMs - startedAtMs) / 60_000).toFixed(2)));
+
+  let consumptionKwhPer100Km: number | null = null;
+  let isMeasuredConsumption = false;
+
+  const baseCounters = session?.baselineCounters ?? null;
+  const endCounters = sample.tripCounters ?? null;
+
+  // 2a: Low-noise monotonic counter delta across lastChargeTrip, myTrip, currentTrip
+  let bestCounterDist = Infinity;
+  const counterKeys: Array<keyof TripCountersSnapshot> = ['lastChargeTrip', 'myTrip', 'currentTrip'];
+  for (const key of counterKeys) {
+    const b0 = baseCounters?.[key] ?? null;
+    const b1 = endCounters?.[key] ?? null;
+    if (!b0 || !b1) continue;
+    const dDist = b1.distanceKm - b0.distanceKm;
+    if (dDist <= 0) continue;
+    if (Math.abs(dDist - odoDeltaKm) > Math.max(1.2, odoDeltaKm * 0.25)) continue;
+    if (b1.distanceKm / dDist > 12) continue;
+    const e0 = (b0.distanceKm * b0.averageConsumptionKwhPer100Km) / 100;
+    const e1 = (b1.distanceKm * b1.averageConsumptionKwhPer100Km) / 100;
+    const cons = (100 * (e1 - e0)) / dDist;
+    if (Number.isFinite(cons) && cons >= 6.0 && cons <= 55.0 && b1.distanceKm < bestCounterDist) {
+      bestCounterDist = b1.distanceKm;
+      consumptionKwhPer100Km = cons;
+      isMeasuredConsumption = true;
+    }
+  }
+
+  // 2b: Reset lastChargeTrip matching this drive
+  if (consumptionKwhPer100Km === null) {
+    const b0 = baseCounters?.lastChargeTrip ?? null;
+    const b1 = endCounters?.lastChargeTrip ?? null;
+    if (
+      b1 &&
+      b1.distanceKm < (b0?.distanceKm ?? Infinity) &&
+      Math.abs(b1.distanceKm - odoDeltaKm) <= Math.max(1.0, odoDeltaKm * 0.20) &&
+      b1.averageConsumptionKwhPer100Km >= 6.0 &&
+      b1.averageConsumptionKwhPer100Km <= 55.0
+    ) {
+      consumptionKwhPer100Km = b1.averageConsumptionKwhPer100Km;
+      isMeasuredConsumption = true;
+    }
+  }
+
+  // 3a: Direct BMS remaining energy (kWh) delta
+  const startEnergy = session?.startBatteryEnergyKwh ?? null;
+  const endEnergy = sample.batteryEnergyKwh ?? session?.lastBatteryEnergyKwh ?? null;
+  if (
+    consumptionKwhPer100Km === null &&
+    startEnergy !== null &&
+    endEnergy !== null &&
+    startEnergy - endEnergy > 0.05
+  ) {
+    const cons = (100 * (startEnergy - endEnergy)) / odoDeltaKm;
+    if (Number.isFinite(cons) && cons >= 6.0 && cons <= 58.0) {
+      consumptionKwhPer100Km = cons;
+      isMeasuredConsumption = true;
+    }
+  }
+
+  // 3b: BMS SoC delta with pack capacity inference
+  const startSoc = session?.startBatterySoc ?? null;
+  const endSoc = sample.batterySocRaw ?? sample.batterySoc ?? session?.lastBatterySoc ?? null;
+  const usableCapacityKwh = resolveUsableCapacityKwh(
+    sample.batteryCapacityKwh ?? session?.batteryCapacityKwh ?? null,
+    session?.startEstimatedRangeKm ?? null,
+    startSoc,
+    sample.estimatedRangeKm ?? session?.lastEstimatedRangeKm ?? null,
+    endSoc
+  );
+  if (
+    consumptionKwhPer100Km === null &&
+    startSoc !== null &&
+    endSoc !== null &&
+    startSoc - endSoc > 0
+  ) {
+    const deltaSoc = startSoc - endSoc;
+    const rawCons = (((deltaSoc / 100) * usableCapacityKwh) / odoDeltaKm) * 100;
+    const hasFractionalSoc = !Number.isInteger(startSoc) || !Number.isInteger(endSoc);
+    const hasSufficientResolution = hasFractionalSoc
+      ? odoDeltaKm >= 2.0 && deltaSoc >= 0.3
+      : (odoDeltaKm >= 8.0 && deltaSoc >= 1) || (odoDeltaKm >= 4.5 && deltaSoc >= 2);
+    if (
+      Number.isFinite(rawCons) &&
+      rawCons >= 7.0 &&
+      rawCons <= 55.0 &&
+      hasSufficientResolution
+    ) {
+      consumptionKwhPer100Km = rawCons;
+      isMeasuredConsumption = true;
+    }
+  }
+
+  // Fallback (non-measured; withheld from scoring and Ridge calibration)
+  if (consumptionKwhPer100Km === null) {
+    const fallbackCounter =
+      endCounters?.lastChargeTrip ??
+      endCounters?.myTrip ??
+      endCounters?.currentTrip ??
+      baseCounters?.currentTrip ??
+      null;
+    if (
+      fallbackCounter &&
+      Number.isFinite(fallbackCounter.averageConsumptionKwhPer100Km) &&
+      fallbackCounter.averageConsumptionKwhPer100Km >= 6.0 &&
+      fallbackCounter.averageConsumptionKwhPer100Km <= 55.0
+    ) {
+      consumptionKwhPer100Km = fallbackCounter.averageConsumptionKwhPer100Km;
+    }
+  }
+
+  if (consumptionKwhPer100Km === null) {
+    const meanRow = await db
+      .prepare(
+        `SELECT AVG(actual_consumption_kwh_per_100km) AS avg_cons
+         FROM trips
+         WHERE source_key = ?
+           AND (score_withheld_reason IS NULL OR score_withheld_reason != 'COARSE_ENERGY_RESOLUTION')`
+      )
+      .bind(sourceKey)
+      .first<{ avg_cons: number | null }>();
+    if (meanRow && meanRow.avg_cons !== null && Number.isFinite(Number(meanRow.avg_cons))) {
+      consumptionKwhPer100Km = Number(meanRow.avg_cons);
+    }
+  }
+
+  if (consumptionKwhPer100Km === null) {
+    const refRange = session?.startEstimatedRangeKm ?? sample.estimatedRangeKm ?? session?.lastEstimatedRangeKm ?? null;
+    const refSoc = session?.startBatterySoc ?? endSoc;
+    if (refRange !== null && refSoc !== null && refSoc > 0) {
+      const impliedFullRangeKm = refRange / (refSoc / 100);
+      if (impliedFullRangeKm > 100) {
+        consumptionKwhPer100Km = (usableCapacityKwh / impliedFullRangeKm) * 100;
+      }
+    }
+  }
+
+  if (consumptionKwhPer100Km === null || !Number.isFinite(consumptionKwhPer100Km) || consumptionKwhPer100Km <= 0) {
+    return null;
+  }
+
+  const tripId = `odo-seg-${Math.round(startOdoKm * 100)}-${Math.round(endOdoKm * 100)}`;
+  return {
+    summary: {
+      tripId,
+      startedAtMs,
+      endedAtMs,
+      durationMinutes,
+      distanceKm: Number(odoDeltaKm.toFixed(2)),
+      averageConsumptionKwhPer100Km: Number(consumptionKwhPer100Km.toFixed(2)),
+      startLatitude: session?.startLat ?? null,
+      startLongitude: session?.startLon ?? null,
+      endLatitude: sample.latitude ?? session?.lastLat ?? null,
+      endLongitude: sample.longitude ?? session?.lastLon ?? null,
+    },
+    isMeasuredConsumption,
+  };
+}
+
 async function ingestCompletedTripIfNew(
   db: D1Database,
   sourceKey: string,
@@ -464,7 +1248,11 @@ async function ingestCompletedTripIfNew(
   sampleMeasuredAtMs: number,
   nowMs: number,
   state: PollerStateRow,
-  capturedWhileParked: boolean
+  capturedWhileParked: boolean,
+  currentOdoKm: number | null = null,
+  sample?: TelemetrySample,
+  providerKind: 'synthetic' | 'live' = 'synthetic',
+  isMeasuredConsumption = true
 ): Promise<{ tripId: string | null; dedupKey: string | null }> {
   if (
     !Number.isFinite(summary.distanceKm) ||
@@ -495,6 +1283,49 @@ async function ingestCompletedTripIfNew(
     summary.startedAtMs ??
     state.active_drive_started_measured_at_ms ??
     endedAtMs - Math.round(summary.durationMinutes * 60_000);
+
+  // Same-trip continuation upgrade: if the vehicle resumed a trip from the same origin odometer
+  // after a brief stopover, replace the partial row with the expanded full currentTrip summary.
+  if (currentOdoKm !== null && Number.isFinite(currentOdoKm)) {
+    const prevTrip = await db
+      .prepare(
+        `SELECT id, source_trip_id, distance_km, duration_minutes, ended_measured_at_ms
+         FROM trips
+         WHERE source_key = ?
+         ORDER BY ended_measured_at_ms DESC LIMIT 1`
+      )
+      .bind(sourceKey)
+      .first<{
+        id: string;
+        source_trip_id: string | null;
+        distance_km: number;
+        duration_minutes: number;
+        ended_measured_at_ms: number;
+      }>();
+
+    if (
+      prevTrip &&
+      typeof prevTrip.source_trip_id === 'string' &&
+      prevTrip.source_trip_id.startsWith('odo-') &&
+      !prevTrip.source_trip_id.startsWith('odo-seg-')
+    ) {
+      const parts = prevTrip.source_trip_id.split('-');
+      const prevBucket = parts.length >= 2 ? Number(parts[1]) : NaN;
+      if (Number.isFinite(prevBucket) && prevBucket > 0) {
+        const prevEndOdo = prevBucket / 5;
+        const prevOriginOdo = prevEndOdo - Number(prevTrip.distance_km);
+        const newOriginOdo = currentOdoKm - summary.distanceKm;
+        if (
+          Math.abs(newOriginOdo - prevOriginOdo) <= 0.6 &&
+          summary.distanceKm > Number(prevTrip.distance_km) + 0.1 &&
+          summary.durationMinutes >= Number(prevTrip.duration_minutes) &&
+          endedAtMs - Number(prevTrip.ended_measured_at_ms) <= 6 * 3600_000
+        ) {
+          await db.prepare('DELETE FROM trips WHERE id = ?').bind(prevTrip.id).run();
+        }
+      }
+    }
+  }
 
   // Query driving observations recorded within this trip's measurement window
   const obsResult = await db
@@ -539,6 +1370,14 @@ async function ingestCompletedTripIfNew(
       ? summary.tripId.trim()
       : `trip-${endedAtMs}-${Math.abs(simpleHash(dedupKey)).toString(36)}`;
 
+  let outsideTempMeanC = hvacAgg.outsideTempMeanC;
+  let cabinTempStartC = hvacAgg.cabinTempStartC;
+  let cabinTempEndC = hvacAgg.cabinTempEndC;
+  let heatingDegreeMinutes = hvacAgg.heatingDegreeMinutes;
+  let coolingDegreeMinutes = hvacAgg.coolingDegreeMinutes;
+  let warmupCooldownDeltaC = hvacAgg.warmupCooldownDeltaC;
+  let hvacSummaryTr = hvacAgg.hvacSummaryTr;
+
   // Score against strictly prior historical trips (evaluation trip is NOT in DB yet -> zero leakage!)
   let expectedKwhPer100Km: number | null = null;
   let residualKwhPer100Km: number | null = null;
@@ -548,7 +1387,50 @@ async function ingestCompletedTripIfNew(
   let dataStatusLabel = 'Puanlandı';
   let calibrationTripCount = 0;
 
-  if (!hvacAgg.hasSufficientHvacCoverage) {
+  let canScoreWithThermalFallback = false;
+  let thermalHeatingDemandMeanC = 0;
+  let thermalCoolingDemandMeanC = 0;
+
+  if (!hvacAgg.hasSufficientHvacCoverage && providerKind === 'live') {
+    if (observations.length === 0 && sample) {
+      if (sample.outsideTempC !== null && Number.isFinite(sample.outsideTempC)) {
+        outsideTempMeanC = Number(sample.outsideTempC.toFixed(1));
+      }
+      if (sample.cabinTempC !== null && Number.isFinite(sample.cabinTempC)) {
+        cabinTempEndC = Number(sample.cabinTempC.toFixed(1));
+      }
+    } else if (
+      hvacAgg.observationCoverageRatio >= 0.50 &&
+      hvacAgg.outsideTempMeanC !== null &&
+      hvacAgg.cabinTempEndC !== null
+    ) {
+      const validCabins = observations
+        .map((o) => o.cabin_temp_c)
+        .filter((v): v is number => v !== null && Number.isFinite(v));
+      if (validCabins.length > 0) {
+        const cabinMeanC = validCabins.reduce((acc, v) => acc + v, 0) / validCabins.length;
+        const obsMins = Math.max(1, hvacAgg.observedMinutes);
+        thermalHeatingDemandMeanC = Number(Math.max(0, cabinMeanC - hvacAgg.outsideTempMeanC).toFixed(2));
+        thermalCoolingDemandMeanC = Number(Math.max(0, hvacAgg.outsideTempMeanC - cabinMeanC).toFixed(2));
+        heatingDegreeMinutes = Number((thermalHeatingDemandMeanC * obsMins).toFixed(2));
+        coolingDegreeMinutes = Number((thermalCoolingDemandMeanC * obsMins).toFixed(2));
+        warmupCooldownDeltaC =
+          hvacAgg.cabinTempStartC !== null
+            ? Number(Math.abs(hvacAgg.cabinTempEndC - hvacAgg.cabinTempStartC).toFixed(2))
+            : null;
+        const fmtTr = (v: number) => v.toFixed(1).replace('.', ',');
+        const startStr = hvacAgg.cabinTempStartC !== null ? `${fmtTr(hvacAgg.cabinTempStartC)}°C` : '—';
+        hvacSummaryTr = `Kabin ${startStr} → ${fmtTr(hvacAgg.cabinTempEndC)}°C · Dış ort. ${fmtTr(hvacAgg.outsideTempMeanC)}°C`;
+        canScoreWithThermalFallback = true;
+      }
+    }
+  }
+
+  if (!isMeasuredConsumption) {
+    withheldReason = 'COARSE_ENERGY_RESOLUTION';
+    dataStatusLabel = 'Kısa sürüş (enerji çözünürlüğü düşük)';
+    calibrationTripCount = await countValidCalibrationTrips(db, sourceKey);
+  } else if (!hvacAgg.hasSufficientHvacCoverage && !canScoreWithThermalFallback) {
     withheldReason = 'INSUFFICIENT_HVAC_DATA';
     dataStatusLabel = 'Klima verisi yetersiz';
     calibrationTripCount = await countValidCalibrationTrips(db, sourceKey);
@@ -562,12 +1444,16 @@ async function ingestCompletedTripIfNew(
       durationMinutes: summary.durationMinutes,
       actualConsumptionKwhPer100Km: summary.averageConsumptionKwhPer100Km,
       routeBearingDeg: bearing,
-      heatingDemandMeanC: hvacAgg.heatingDemandMeanC ?? 0,
-      coolingDemandMeanC: hvacAgg.coolingDemandMeanC ?? 0,
+      heatingDemandMeanC: canScoreWithThermalFallback
+        ? thermalHeatingDemandMeanC
+        : hvacAgg.heatingDemandMeanC ?? 0,
+      coolingDemandMeanC: canScoreWithThermalFallback
+        ? thermalCoolingDemandMeanC
+        : hvacAgg.coolingDemandMeanC ?? 0,
       hvacAutoRatio: hvacAgg.hvacAutoRatio ?? 0,
       fanSpeedTimeWeighted: hvacAgg.fanSpeedTimeWeighted,
       hasFanSpeedCoverage: hvacAgg.hasFanSpeedCoverage,
-      warmupCooldownDeltaC: hvacAgg.warmupCooldownDeltaC,
+      warmupCooldownDeltaC,
     };
 
     const prediction = predictExpectedConsumption(targetFeatures, historicalFeatures);
@@ -645,17 +1531,17 @@ async function ingestCompletedTripIfNew(
       endLon,
       bearing,
       sector,
-      hvacAgg.outsideTempMeanC,
-      hvacAgg.cabinTempStartC,
-      hvacAgg.cabinTempEndC,
+      outsideTempMeanC,
+      cabinTempStartC,
+      cabinTempEndC,
       hvacAgg.setpointMeanC,
-      hvacAgg.heatingDegreeMinutes,
-      hvacAgg.coolingDegreeMinutes,
-      hvacAgg.warmupCooldownDeltaC,
+      heatingDegreeMinutes,
+      coolingDegreeMinutes,
+      warmupCooldownDeltaC,
       hvacAgg.hvacActiveRatio,
       hvacAgg.hvacAutoRatio,
       hvacAgg.fanSpeedTimeWeighted,
-      hvacAgg.hvacSummaryTr,
+      hvacSummaryTr,
       JSON.stringify(hvacAgg.segments),
       hvacAgg.observationCount,
       hvacAgg.observationCoverageRatio,
@@ -689,6 +1575,7 @@ interface CalibrationRow {
   hvac_auto_ratio: number | null;
   fan_speed_time_weighted: number | null;
   warmup_cooldown_delta_c: number | null;
+  observation_coverage_ratio: number;
   hvac_coverage_ratio: number;
 }
 
@@ -696,7 +1583,17 @@ async function countValidCalibrationTrips(db: D1Database, sourceKey: string): Pr
   const row = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM trips
-       WHERE source_key = ? AND hvac_coverage_ratio >= 0.60 AND distance_km >= 1.0`
+       WHERE source_key = ?
+         AND (
+           hvac_coverage_ratio >= 0.60
+           OR (
+             observation_coverage_ratio >= 0.50
+             AND outside_temp_mean_c IS NOT NULL
+             AND cabin_temp_end_c IS NOT NULL
+           )
+         )
+         AND (score_withheld_reason IS NULL OR score_withheld_reason = 'INSUFFICIENT_CALIBRATION')
+         AND distance_km >= 1.0`
     )
     .bind(sourceKey)
     .first<{ cnt: number }>();
@@ -713,10 +1610,18 @@ export async function loadHistoricalCalibrationFeatures(
       `SELECT id, distance_km, duration_minutes, actual_consumption_kwh_per_100km,
               route_bearing_deg, heating_degree_minutes, cooling_degree_minutes,
               hvac_auto_ratio, fan_speed_time_weighted, warmup_cooldown_delta_c,
-              hvac_coverage_ratio
+              observation_coverage_ratio, hvac_coverage_ratio
        FROM trips
        WHERE source_key = ?
-         AND hvac_coverage_ratio >= 0.60
+         AND (
+           hvac_coverage_ratio >= 0.60
+           OR (
+             observation_coverage_ratio >= 0.50
+             AND outside_temp_mean_c IS NOT NULL
+             AND cabin_temp_end_c IS NOT NULL
+           )
+         )
+         AND (score_withheld_reason IS NULL OR score_withheld_reason = 'INSUFFICIENT_CALIBRATION')
          AND distance_km >= 1.0
        ORDER BY ended_measured_at_ms ASC`
     )
@@ -726,7 +1631,11 @@ export async function loadHistoricalCalibrationFeatures(
   return rows.results
     .filter((r) => r.id !== excludeTripId)
     .map((r) => {
-      const obsMins = Math.max(1, Number(r.duration_minutes) * Number(r.hvac_coverage_ratio));
+      const coverage =
+        Number(r.hvac_coverage_ratio) >= 0.60
+          ? Number(r.hvac_coverage_ratio)
+          : Number(r.observation_coverage_ratio);
+      const obsMins = Math.max(1, Number(r.duration_minutes) * coverage);
       return {
         id: String(r.id),
         distanceKm: Number(r.distance_km),

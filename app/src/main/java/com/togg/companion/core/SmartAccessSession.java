@@ -24,14 +24,15 @@ public final class SmartAccessSession {
     private final Transport transport;
     private final Listener listener;
     private final SmartAccessProtocol.Reassembler incoming = new SmartAccessProtocol.Reassembler();
+    private final SmartAccessProtocol.Reassembler statusIncoming = new SmartAccessProtocol.Reassembler();
     private byte[] carKey, ownNonce, samNonce;
     private List<byte[]> outgoing;
     private static final int MAX_CERTIFICATE_SENDS_PER_HANDSHAKE = 3;
-    private int outgoingRequest, outgoingBlock, certificateSendCount;
+    private int outgoingRequest, outgoingBlock, certificateSendCount, challengeSendCount;
     private int incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
     private long counter = -1;
     private volatile long statusAt;
-    private boolean certificateAccepted, phoneProofAccepted, carProofAccepted;
+    private boolean certificateAccepted, phoneProofAccepted, carProofAccepted, carKeyVerifiedInSession;
     private volatile boolean ready, closed;
     private volatile SmartAccessProtocol.RawStatus status;
     private SmartAccessProtocol.CarCommand command;
@@ -61,21 +62,20 @@ public final class SmartAccessSession {
             listener.onStage("Alınmış araç sertifika isteği işleniyor.");
             return;
         }
-        // Original 0x2296184 actively starts the exchange: request the SAM key
-        // when unpinned, or signal the cached-key path. Waiting here deadlocks.
+        // Always initiate with FIRST_PACK_WAITING (0, 1): live T10F SAM firmware treats
+        // PACK_COMPLETE (2, 0, 1) as a certificate reset/re-request loop.
         incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
-        awaitingCarKey = carKey.length == 0;
+        awaitingCarKey = true;
         listener.onStage("Araç anahtarı ve sertifika alışverişi başlatılıyor.");
         transport.send(SmartAccessProtocol.encodeRequest(incomingRequest,
-                awaitingCarKey ? SmartAccessProtocol.RequestState.FIRST_PACK_WAITING
-                        : SmartAccessProtocol.RequestState.PACK_COMPLETE, 0, 1));
+                SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
     }
 
     public boolean isReady() { return ready && !closed && certificate.isActiveAt(System.currentTimeMillis()); }
     public SmartAccessProtocol.RawStatus getStatus() { return status; }
     public long getStatusAt() { return statusAt; }
     public void close() {
-        closed = true; ready = false; outgoing = null; command = null; incoming.reset();
+        closed = true; ready = false; outgoing = null; command = null; incoming.reset(); statusIncoming.reset();
         if (ownNonce != null) Arrays.fill(ownNonce, (byte) 0);
         if (samNonce != null) Arrays.fill(samNonce, (byte) 0);
         ownNonce = samNonce = null;
@@ -92,16 +92,18 @@ public final class SmartAccessSession {
                 // Unauthenticated status broadcasts cannot establish or abort a session.
                 if (id == SmartAccessProtocol.SAM_APP_STATUS_MSG && !carProofAccepted) return;
                 SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(bytes);
+                SmartAccessProtocol.Reassembler activeReassembler = frame.commandId == SmartAccessProtocol.SAM_APP_STATUS_MSG
+                        ? statusIncoming : incoming;
                 if (frame.block == 1) {
-                    if (incoming.receivedLength() != 0 && !incoming.isComplete())
+                    if (activeReassembler.receivedLength() != 0 && !activeReassembler.isComplete())
                         throw new IllegalArgumentException("Tamamlanmamış BLE mesajıyla çakışan yeni mesaj.");
-                    incoming.reset();
+                    activeReassembler.reset();
                 }
-                SmartAccessProtocol.Message message = incoming.accept(frame);
+                SmartAccessProtocol.Message message = activeReassembler.accept(frame);
                 // Only acknowledge the active exchange; status is independently signed.
                 int ackId = frame.commandId == SmartAccessProtocol.SAM_APP_STATUS_MSG
                         ? SmartAccessProtocol.REQUEST_SAM_APP_STATUS : incomingRequest;
-                byte[] acknowledgment = incoming.acknowledgment(ackId);
+                byte[] acknowledgment = activeReassembler.acknowledgment(ackId);
                 Runnable followUp = message == null ? null : onMessage(message);
                 if (!closed) transport.send(acknowledgment);
                 // The original receiver ACKs validated data before sending its next request/data.
@@ -116,6 +118,10 @@ public final class SmartAccessSession {
         if (frame.state == SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED) {
             if (outgoing == null || frame.commandId != outgoingRequest)
                 throw new IllegalArgumentException("Beklenmeyen araç parça onayı.");
+            if (outgoingBlock >= 2 && frame.rawJuu == outgoingBlock
+                    && frame.rawIuu == sentPayloadLength(outgoingBlock - 1)) {
+                return;
+            }
             if (frame.rawJuu != outgoingBlock + 1 || frame.rawJuu > outgoing.size()
                     || frame.rawIuu != sentPayloadLength())
                 throw new IllegalArgumentException("Araç parça onayı eşleşmiyor.");
@@ -128,6 +134,7 @@ public final class SmartAccessSession {
                     if (ready || phoneProofAccepted || carProofAccepted || command != null
                             || (outgoing != null && outgoingRequest != SmartAccessProtocol.REQUEST_USER_CERTIFICATE))
                         throw new IllegalArgumentException("Oturum yeniden yetkilendirme istiyor.");
+                    if (outgoing != null) return; // Certificate transfer already in flight; ignore crossed duplicate prompt.
                     if (certificateSendCount >= MAX_CERTIFICATE_SENDS_PER_HANDSHAKE)
                         throw new IllegalArgumentException("Sertifika alışverişi tekrar sınırını aştı.");
                     // SAM firmware can issue a fresh FIRST_PACK_WAITING right after
@@ -135,22 +142,30 @@ public final class SmartAccessSession {
                     // Trumore 0x2295404 and live vehicle logs). Reset pending certificate
                     // state and answer cleanly instead of aborting the GATT session.
                     certificateSendCount++;
-                    outgoing = null;
                     certificateAccepted = false;
                     if (samNonce != null) { Arrays.fill(samNonce, (byte) 0); samNonce = null; }
                     listener.onStage("Araç kullanıcı sertifikasını istiyor; sertifika gönderiliyor.");
                     sendData(SmartAccessProtocol.USER_CERTIFICATE_MSG, certificate.getRawCertificate(), frame.commandId);
                     break;
                 case SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE:
-                    if (!certificateAccepted || samNonce == null || carKey.length == 0
-                            || phoneProofAccepted || command != null || outgoing != null)
+                    if (ready || phoneProofAccepted || carProofAccepted || command != null
+                            || !certificateAccepted || samNonce == null || carKey.length == 0
+                            || (outgoing != null && outgoingRequest != SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE))
                         throw new IllegalArgumentException("İmzalanacak oturum challenge'ı alınmadı.");
+                    if (outgoing != null) return; // Signed challenge already in flight; ignore crossed duplicate prompt.
+                    if (challengeSendCount >= MAX_CERTIFICATE_SENDS_PER_HANDSHAKE)
+                        throw new IllegalArgumentException("Challenge imza alışverişi tekrar sınırını aştı.");
+                    challengeSendCount++;
                     listener.onStage("Telefon anahtarıyla araç challenge'ı imzalanıyor.");
                     byte[] signature = signer.sign(samNonce);
                     if (signature.length != 64) throw new GeneralSecurityException("İmza uzunluğu geçersiz.");
                     byte[] signed = Arrays.copyOf(samNonce, samNonce.length + signature.length);
                     System.arraycopy(signature, 0, signed, samNonce.length, signature.length);
                     sendData(SmartAccessProtocol.SIGNED_CHALLENGE_MSG, signed, frame.commandId);
+                    break;
+                case SmartAccessProtocol.REQUEST_APP_USER_CMD:
+                    if (command != null) return; // Command payload 0x23 is sent upon 0x27 RAND_CHALLENGE_MSG.
+                    listener.onStage("Araç istek türü: 0x" + Integer.toHexString(frame.commandId));
                     break;
                 default:
                     // Permission/calibration/delete operations are never synthesized.
@@ -159,27 +174,37 @@ public final class SmartAccessSession {
             return;
         }
         if (frame.state != SmartAccessProtocol.RequestState.PACK_COMPLETE) return;
-        if (outgoing == null || frame.commandId != outgoingRequest)
+        if (outgoing == null) {
+            if (phoneProofAccepted && !carProofAccepted && ownNonce != null
+                    && (frame.commandId == SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE
+                        || frame.commandId == SmartAccessProtocol.REQUEST_USER_CERTIFICATE)
+                    && frame.rawJuu == 0
+                    && (frame.rawIuu == 0
+                        || frame.rawIuu == SmartAccessProtocol.CHALLENGE_LENGTH
+                        || frame.rawIuu == SmartAccessProtocol.CHALLENGE_LENGTH + SmartAccessProtocol.SIGNATURE_LENGTH)) {
+                return;
+            }
+            throw new IllegalArgumentException("Gönderilmiş mesajı olmayan araç tam mesaj onayı.");
+        }
+        if (frame.commandId != outgoingRequest)
             throw new IllegalArgumentException("Gönderilmiş mesajı olmayan araç tam mesaj onayı.");
         int total = 0;
         for (byte[] packet : outgoing) total += packet.length - 8;
-        // Observed SAM certificate-complete ACK uses zero rather than total
-        // length. Only accept it for the fully sent active certificate exchange;
-        // this ACK does not establish authentication or command success.
-        boolean certificateZeroLength = frame.commandId == SmartAccessProtocol.REQUEST_USER_CERTIFICATE
-                && frame.rawIuu == 0;
-        if ((frame.rawIuu != total && !certificateZeroLength)
+        // Observed SAM firmware PACK_COMPLETE ACKs report rawIuu == 0; accept 0 or exact total
+        // only when every block of the active outgoing message has already been sent.
+        if ((frame.rawIuu != total && frame.rawIuu != 0)
                 || frame.rawJuu != 0 || outgoingBlock != outgoing.size())
             throw new IllegalArgumentException("Araç tam mesaj onayı eşleşmiyor.");
         outgoing = null;
         if (frame.commandId == SmartAccessProtocol.REQUEST_USER_CERTIFICATE) {
             certificateAccepted = true;
             listener.onStage("Kullanıcı sertifikası araç tarafından alındı; araç anahtarı doğrulanıyor.");
-            incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
-            awaitingCarKey = carKey.length == 0;
-            transport.send(SmartAccessProtocol.encodeRequest(incomingRequest,
-                    carKey.length == 0 ? SmartAccessProtocol.RequestState.FIRST_PACK_WAITING
-                            : SmartAccessProtocol.RequestState.PACK_COMPLETE, 0, 1));
+            if (!carKeyVerifiedInSession && samNonce == null) {
+                incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
+                awaitingCarKey = true;
+                transport.send(SmartAccessProtocol.encodeRequest(incomingRequest,
+                        SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
+            }
         } else if (frame.commandId == SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE) {
             if (!certificateAccepted || samNonce == null)
                 throw new IllegalArgumentException("Beklenmeyen challenge onayı.");
@@ -207,8 +232,12 @@ public final class SmartAccessSession {
     }
 
     private int sentPayloadLength() {
+        return sentPayloadLength(outgoingBlock);
+    }
+
+    private int sentPayloadLength(int blockCount) {
         int length = 0;
-        for (int i = 0; i < outgoingBlock; i++) length += outgoing.get(i).length - 8;
+        for (int i = 0; i < blockCount; i++) length += outgoing.get(i).length - 8;
         return length;
     }
 
@@ -223,14 +252,19 @@ public final class SmartAccessSession {
         byte[] data = message.payload();
         switch (message.commandId) {
             case SmartAccessProtocol.USER_CERTIFICATE_MSG:
-                if (!started || !awaitingCarKey || phoneProofAccepted
+                if (!started || !awaitingCarKey || phoneProofAccepted || carProofAccepted
                         || (data.length != 64 && data.length != 65))
                     throw new IllegalArgumentException("Araç public key mesajı geçersiz.");
                 SmartAccessKeyStore.normalizePublicKey(data);
-                if (carKey.length != 0 && !MessageDigest.isEqual(normalizeKey(carKey), normalizeKey(data)))
-                    throw new GeneralSecurityException("Kayıtlı araç public key'i değişti.");
-                if (!listener.onCarPublicKey(data)) throw new GeneralSecurityException("Araç anahtarı kaydedilemedi.");
-                carKey = data.clone(); awaitingCarKey = false;
+                if (carKey.length != 0) {
+                    if (!MessageDigest.isEqual(normalizeKey(carKey), normalizeKey(data)))
+                        throw new GeneralSecurityException("Kayıtlı araç public key'i değişti.");
+                } else {
+                    if (!listener.onCarPublicKey(data)) throw new GeneralSecurityException("Araç anahtarı kaydedilemedi.");
+                    carKey = data.clone();
+                }
+                awaitingCarKey = false;
+                carKeyVerifiedInSession = true;
                 return () -> listener.onStage("Araç anahtarı alındı; karşılıklı challenge bekleniyor.");
             case SmartAccessProtocol.RAND_CHALLENGE_MSG:
                 if (data.length != SmartAccessProtocol.CHALLENGE_LENGTH)
@@ -247,6 +281,8 @@ public final class SmartAccessSession {
                 } else {
                     if (!certificateAccepted || carKey.length == 0 || phoneProofAccepted || ready || samNonce != null)
                         throw new IllegalArgumentException("Beklenmeyen araç challenge'ı.");
+                    awaitingCarKey = false;
+                    carKeyVerifiedInSession = true;
                     samNonce = data.clone();
                     return () -> listener.onStage("Araç challenge'ı alındı; imza isteği bekleniyor.");
                 }

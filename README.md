@@ -2,10 +2,13 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 25 Aralık 2026 (v1.5.1)
+## Güncel durum — 25 Aralık 2026 (v1.5.2)
 
-Telefon sürümü **1.5.1** (`versionCode 9`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
+Telefon sürümü **1.5.2** (`versionCode 10`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
 
+- **v1.5.2 Canlı T10F Smart Access BLE El Sıkışma Düzeltmeleri:**
+  - **Uçuşta çakışan `0x10`/`0x11` istekleri ve çift `PRE_PACK_RECEIVED` ([`SmartAccessSession`](app/src/main/java/com/togg/companion/core/SmartAccessSession.java)):** `0x21` sertifika veya `0x22` challenge yanıtı yoldayken gelen yinelenen `FIRST_PACK_WAITING` istekleri ve zaten gönderilmiş blok için tekrarlanan `PRE_PACK_RECEIVED` onayları artık oturumu kesmez; `0x11`/`0x12` için sıfır uzunluklu `PACK_COMPLETE` onayları ve `ownNonce` (`0x27`) sonrası zararsız onaylar kabul edilir.
+  - **Önbellekli SAM anahtarı başlatması & ayrı durum birleştirici:** Başlangıç ve sertifika sonrası istekler her zaman `FIRST_PACK_WAITING (0, 1)` kullanır (canlı T10F SAM'in `PACK_COMPLETE (2, 0, 1)` sonrasında sertifika döngüsüne girmesi önlendi); `0x26` durum akışı için ayrı `statusIncoming` birleştirici eklendi ve `VehicleBleManager.sessionFailure` hassas olmayan yerel hata nedenini `SESSION_ERROR` kaydına ekler.
 - **v1.5.1 Paylaşılan Anahtar Tarih, İklim JWT ve Bluetooth İzleme Düzeltmeleri:**
   - **Smart Access sertifika geçerlilik penceresi ([`SmartAccessCertificate`](app/src/main/java/com/togg/companion/core/SmartAccessCertificate.java)):** `validFrom`/`validUntil` çifti artık tutarlı çoklu 6 bayt kodlama (birincil `HM_DM_YLE`, `MH_DM_YLE`, `HM_MD_YLE`, `YBE`/`YLE`, 2 haneli yıl, 48 bit epoch) ve sıfır başlangıç sentinel'i ile doğrulanır; `isActiveAt()` yerel saat (`UTC+3`) başlangıç farkını bitiş tarihini uzatmadan tolere eder ve hata durumunda yalnız hassas olmayan sayısal bayt özeti yazar.
   - **Uzaktan İklimlendirme JWT yarışı ([`TvaClimateGrpcClient`](app/src/main/java/com/togg/companion/data/remote/TvaClimateGrpcClient.java)):** Süresi dolmuş/dolmak üzere olan JWT'ler gRPC çağrısından önce yenilenir; `PERMISSION_DENIED` (`grpc-status: 7`) / `403` yanıtında başka bir istemci token'ı eşzamanlı döndürdüyse bir kez otomatik yeniden denenir.

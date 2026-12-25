@@ -925,7 +925,9 @@ public final class VehicleBleManager {
         } catch (SecurityException error) { sessionFailure("Bluetooth erişim izni kaybedildi."); }
     }
     private void sessionFailure(String message) {
-        record("SESSION_ERROR"); disconnect(message);
+        String detail = message == null ? "" : message.replace('\r', ' ').replace('\n', ' ').trim();
+        record(detail.isEmpty() ? "SESSION_ERROR" : "SESSION_ERROR " + detail);
+        disconnect(message);
         setAccessState(AccessState.ERROR, message);
     }
     private void clearSession(String message) {

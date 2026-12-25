@@ -42,6 +42,9 @@ Trumore 2.1.25/2.1.26 AOT (`libapp.so`) incelemesiyle doğrulanan uzaktan ikliml
 3. **Bağlantı Anında Otomatik Yetkilendirme ve Çevrimdışı Guest Sertifikası:**
    - `SmartAccessAccountStorage.getStoredSubject()` kısa ömürlü OAuth JWT süresi dolmuş olsa bile yerel şifreli depodaki geçerli 247 baytlık `SmartAccessCertificate` kaydını çevrimdışı (ör. kapalı otoparkta) kullanıma açar.
    - `VehicleBleManager`, CCCD abonelikleri tamamlanıp `TRANSPORT_READY` durumuna geçildiğinde geçerli önbellek sertifikası varsa beklemeksizin `AUTO_AUTH_ON_CONNECT` ile el sıkışmayı başlatır.
+4. **25 Aralık 2026 Canlı T10F El Sıkışma Düzeltmeleri (`v1.5.2`):**
+   - Önbellekli SAM anahtarı varken `[0x10, PACK_COMPLETE (2), 0, 1]` gönderimi T10F SAM donanım yazılımını sertifika sıfırlama döngüsüne soktuğu için `SmartAccessSession` artık başlangıçta ve sertifika sonrasında her zaman `FIRST_PACK_WAITING (0, 1)` gönderir; sabitlenmiş anahtarla gelen `0x21` eşleşmesi veya doğrudan `0x27` akışı güvenli biçimde doğrulanır.
+   - Uçuşta çakışan yinelenen `0x10`/`0x11` `FIRST_PACK_WAITING` istekleri, zaten gönderilmiş bloğun yinelenen `PRE_PACK_RECEIVED` onayı, `0x11`/`0x12` sıfır uzunluklu `PACK_COMPLETE` onayları ve `ownNonce` (`0x27`) sonrası zararsız onaylar oturumu kesmeden işlenir; `0x26` durum bildirimleri için ayrı `statusIncoming` birleştirici kullanılır ve `VehicleBleManager.sessionFailure` hassas olmayan yerel hata nedenini `SESSION_ERROR` satırına yazar.
 
 ## 3. Bulut (`VehicleInfo` + gRPC) ve BLE (`SAM_APP_STATUS_MSG`) Telemetri Envanteri
 

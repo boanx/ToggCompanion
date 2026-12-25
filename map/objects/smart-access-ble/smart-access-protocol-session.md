@@ -3,7 +3,7 @@ type: object
 cluster: smart-access-ble
 universe: live
 status: verified
-verified_at: 2026-12-09
+verified_at: 2026-12-25
 verified_commit: 8f6ae31f
 entity: app/src/main/java/com/togg/companion/core/SmartAccessSession.java
 description: Pure Java BLE packet framing/reassembly, ECDSA challenge signing, and signed SAM status state machine
@@ -23,7 +23,7 @@ Android-free binary framing codec (`SmartAccessProtocol`) and stateful cryptogra
   - `CarCommand` (`:41`), `RequestState` (`:47`), `LockState`/`RangeState`/`PowerState` (`:57-59`).
   - `commandSigningData` (`:74`), `signedCommandPayload` (`:82`), `encodeDataFrames` (`:118`), `Reassembler` (`:202`), and `decodeSignedStatus` (`:166`) producing `SignedStatus` (`:273`) with replay protection (`isNewerThan`, `:284`).
 - `SmartAccessSession` (`app/src/main/java/com/togg/companion/core/SmartAccessSession.java:10`):
-  - Abstracts `Signer` (`:11`), `Transport` (`:12`), and `Listener` (`:13`); manages certificate delivery (including bounded recovery when SAM issues a repeated `REQUEST_USER_CERTIFICATE` `FIRST_PACK_WAITING` after a zero-length `PACK_COMPLETE` ACK, up to `MAX_CERTIFICATE_SENDS_PER_HANDSHAKE = 3`), SAM public key & challenge exchange (`start`, `receive`), MTU capacity (`setPacketCapacity`), `sendCommand`, and `timeoutCommand`.
+  - Abstracts `Signer` (`:11`), `Transport` (`:12`), and `Listener` (`:13`); uses separate `incoming` / `statusIncoming` reassemblers, always initiates with `FIRST_PACK_WAITING (0, 1)` (avoiding live T10F SAM certificate reset loops), ignores crossed-in-flight duplicate `0x10`/`0x11` `FIRST_PACK_WAITING` prompts and duplicate `PRE_PACK_RECEIVED` ACKs, accepts zero-length `PACK_COMPLETE` ACKs and benign `ownNonce` ACKs, bounds retries (`MAX_CERTIFICATE_SENDS_PER_HANDSHAKE = 3`), enforces pinned SAM key verification, MTU capacity (`setPacketCapacity`), `sendCommand`, and `timeoutCommand`.
 
 ## Connected to
 

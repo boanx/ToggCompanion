@@ -32,15 +32,179 @@ public class SmartAccessSessionTest {
         assertEquals(0, fixture.events.errors.size());
     }
 
-    @Test public void cachedSamKeyUsesOriginalCompleteStartupRequest() throws Exception {
+    @Test public void cachedSamKeyUsesFirstPackWaitingAndVerifiesPinnedKey() throws Exception {
         Fixture fixture = new Fixture(true);
         fixture.certificateAccepted();
-        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 0, 1);
-        fixture.toPhoneProof();
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
+        fixture.data(0x21, fixture.samPublicKey);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 65, 0);
+        fixture.events.clearFrames();
+        byte[] samNonce = new byte[10]; Arrays.fill(samNonce, (byte) 0x31);
+        fixture.data(0x27, samNonce);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 10, 0);
+        fixture.events.clearFrames();
+        fixture.request(0x11, 0, 0, 1);
+        fixture.events.clearFrames();
+        fixture.request(0x11, 2, 74, 0);
+        fixture.ownNonce = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0)).payload();
+        fixture.events.clearFrames();
         fixture.finishCarProof();
         fixture.status(101, 1, false, 4);
         assertTrue(fixture.session.isReady());
         assertEquals(0, fixture.events.keyPins);
+
+        // When SAM skips 0x21 and sends 0x27 directly with a pinned key, handshake still succeeds.
+        Fixture skippedKey = new Fixture(true);
+        skippedKey.certificateAccepted();
+        assertRequest(skippedKey.events.onlyFrame(), 0x10, 0, 0, 1);
+        skippedKey.toPhoneProof();
+        skippedKey.finishCarProof();
+        skippedKey.status(101, 1, false, 4);
+        assertTrue(skippedKey.session.isReady());
+        assertEquals(0, skippedKey.events.keyPins);
+
+        // When SAM sends a different 0x21 public key while pinned, session must reject and close.
+        Fixture mismatched = new Fixture(true);
+        mismatched.certificateAccepted();
+        mismatched.events.clearFrames();
+        byte[] otherKey = SmartAccessKeyStore.encodePublicKey((ECPublicKey) keyPair().getPublic());
+        mismatched.data(0x21, otherKey);
+        assertClosed(mismatched);
+        assertEquals(0, mismatched.events.keyPins);
+        assertEquals(0, mismatched.events.frames.size());
+    }
+
+    @Test public void replaysLiveT10fAttempt1DoubleSignedChallengeRequestAndZeroLengthAcks() throws Exception {
+        Fixture fixture = new Fixture(false);
+        fixture.session.setPacketCapacity(244);
+        fixture.request(0x10, 0, 0, 1);
+        assertEquals(244, fixture.events.onlyFrame().length);
+        assertEquals(236, SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload().length);
+        fixture.events.clearFrames();
+
+        fixture.request(0x10, 1, 236, 2);
+        assertEquals(19, fixture.events.onlyFrame().length);
+        assertEquals(11, SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload().length);
+        fixture.events.clearFrames();
+
+        fixture.request(0x10, 2, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
+
+        fixture.data(0x21, fixture.samPublicKey);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 65, 0);
+        fixture.events.clearFrames();
+
+        byte[] samNonce = new byte[10]; Arrays.fill(samNonce, (byte) 0x31);
+        fixture.data(0x27, samNonce);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 10, 0);
+        fixture.events.clearFrames();
+
+        // First 0x11 FIRST_PACK_WAITING transmits 82-byte 0x22 signed challenge frame.
+        fixture.request(0x11, 0, 0, 1);
+        assertEquals(82, fixture.events.onlyFrame().length);
+        byte[] phoneProof = SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload();
+        assertEquals(74, phoneProof.length);
+        assertTrue(SmartAccessKeyStore.verify(samNonce, Arrays.copyOfRange(phoneProof, 10, 74), fixture.phonePublicKey));
+        fixture.events.clearFrames();
+
+        // Crossed duplicate 0x11 FIRST_PACK_WAITING while 0x22 is in flight must be ignored cleanly.
+        fixture.request(0x11, 0, 0, 1);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        // Zero-length SAM 0x11 PACK_COMPLETE ACK advances to sending ownNonce + (0x11, 0, 0, 0).
+        fixture.request(0x11, 2, 0, 0);
+        assertEquals(2, fixture.events.frames.size());
+        SmartAccessProtocol.DataFrame ownNonceFrame = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0));
+        assertEquals(0x27, ownNonceFrame.commandId);
+        fixture.ownNonce = ownNonceFrame.payload();
+        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 0);
+        fixture.events.clearFrames();
+
+        // Benign SAM PACK_COMPLETE ACK for Phone's 0x27 ownNonce must not abort the session.
+        fixture.request(0x11, 2, 0, 0);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        fixture.finishCarProof();
+        fixture.status(101, 1, false, 3);
+        assertTrue(fixture.session.isReady());
+        fixture.events.clearFrames();
+
+        // Verify downstream command tolerates duplicate 0x12 FIRST and zero-length 0x12 PACK_COMPLETE ACK.
+        fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 0);
+        fixture.events.clearFrames();
+        byte[] cmdNonce = new byte[10]; Arrays.fill(cmdNonce, (byte) 0x55);
+        fixture.data(0x27, cmdNonce);
+        assertEquals(2, fixture.events.frames.size());
+        assertRequest(fixture.events.frames.get(0), 0x12, 2, 10, 0);
+        assertEquals(90, fixture.events.frames.get(1).length);
+        fixture.events.clearFrames();
+
+        fixture.request(0x12, 0, 0, 1);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        fixture.request(0x12, 2, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 0);
+        fixture.events.clearFrames();
+        fixture.status(102, 2, false, 3);
+        assertEquals(Arrays.asList(true), fixture.events.results);
+        assertEquals(0, fixture.events.errors.size());
+    }
+
+    @Test public void replaysLiveT10fAttempt4CrossedConnectCertificateFirstPackWaiting() throws Exception {
+        Fixture fixture = new Fixture(true);
+        fixture.session.setPacketCapacity(244);
+
+        fixture.request(0x10, 0, 0, 1);
+        assertEquals(244, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+
+        // Crossed duplicate 0x10 FIRST_PACK_WAITING while Block 1 is in flight must not resend Block 1.
+        fixture.request(0x10, 0, 0, 1);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        fixture.request(0x10, 1, 236, 2);
+        assertEquals(19, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+
+        // Duplicate PRE_PACK_RECEIVED for already-sent Block 2 must be ignored cleanly.
+        fixture.request(0x10, 1, 236, 2);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        fixture.request(0x10, 2, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
+
+        fixture.data(0x21, fixture.samPublicKey);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 65, 0);
+        fixture.events.clearFrames();
+
+        byte[] samNonce = new byte[10]; Arrays.fill(samNonce, (byte) 0x31);
+        fixture.data(0x27, samNonce);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 10, 0);
+        fixture.events.clearFrames();
+
+        fixture.request(0x11, 0, 0, 1);
+        assertEquals(82, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+
+        fixture.request(0x11, 2, 0, 0);
+        assertEquals(2, fixture.events.frames.size());
+        fixture.ownNonce = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0)).payload();
+        fixture.events.clearFrames();
+
+        fixture.finishCarProof();
+        fixture.status(101, 1, false, 3);
+        assertTrue(fixture.session.isReady());
+        assertEquals(0, fixture.events.keyPins);
+        assertEquals(0, fixture.events.errors.size());
     }
 
     @Test public void repeatedCertificateFirstPackWaitingAfterZeroLengthAckRecoversHandshake() throws Exception {
@@ -330,9 +494,8 @@ public class SmartAccessSessionTest {
             session = new SmartAccessSession(SmartAccessCertificate.parse(certificate, 0),
                     cached ? samPublicKey : null, data -> sign(phone, data), events, events);
             session.start();
-            // Production now initiates the exchange; verify and consume that first request
-            // before the simulated SAM starts answering it.
-            assertRequest(events.onlyFrame(), 0x10, cached ? 2 : 0, 0, 1);
+            // Production now always initiates with FIRST_PACK_WAITING (0, 1).
+            assertRequest(events.onlyFrame(), 0x10, 0, 0, 1);
             events.clearFrames();
         }
         void request(int id, int state, int length, long nextBlock) {
@@ -348,7 +511,7 @@ public class SmartAccessSessionTest {
             events.clearFrames(); request(0x10, 1, 239, 2);
             assertEquals(8, SmartAccessProtocol.decodeDataFrame(events.onlyFrame()).payload().length);
             events.clearFrames(); request(0x10, 2, 247, 0);
-            assertRequest(events.onlyFrame(), 0x10, cached ? 2 : 0, 0, 1);
+            assertRequest(events.onlyFrame(), 0x10, 0, 0, 1);
         }
         void toSamNonce() {
             certificateAccepted(); events.clearFrames();

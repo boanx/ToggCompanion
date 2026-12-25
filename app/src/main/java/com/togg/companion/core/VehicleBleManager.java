@@ -780,7 +780,7 @@ public final class VehicleBleManager {
         main.postDelayed(statusPoll, 5000);
     }
     private boolean validSessionBinding() {
-        return trustPrefs != null && certificate != null && certificate.isValidAt(System.currentTimeMillis())
+        return trustPrefs != null && certificate != null && certificate.isActiveAt(System.currentTimeMillis())
                 && !storage.isDemoMode() && storage.hasValidToken()
                 && sessionVin.equalsIgnoreCase(storage.getVin()) && sessionTruId.equals(getConfiguredTruId())
                 && sessionAccount.equals(currentAccount());
@@ -817,7 +817,7 @@ public final class VehicleBleManager {
             SmartAccessCertificate cached = trustPrefs.getBoolean("guest_phone_key", false)
                     ? guestAccount.getCertificate(storage.getVin(), keyStore.getPhonePublicKey(truId))
                     : certificateClient.getCached(truId, storage.getVin());
-            if (cached != null && cached.isValidAt(System.currentTimeMillis())) {
+            if (cached != null && cached.isActiveAt(System.currentTimeMillis())) {
                 certificate = cached;
                 record("AUTO_AUTH_ON_CONNECT");
                 beginAuthentication(null);

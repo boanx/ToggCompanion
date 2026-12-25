@@ -210,222 +210,297 @@ public final class TvaClimateGrpcClient {
         final String accessToken = storage.getAccessToken();
         final String refreshToken = storage.getRefreshToken();
 
-        byte[] framedRequest = ClimateProtoCodec.frameGrpcMessage(
-                ClimateProtoCodec.encodeGetStatusRequest(trimmedVin));
-        Request request = buildGrpcRequest(GET_STATUS_PATH, accessToken, framedRequest);
-        Call call = httpClient.newCall(request);
-        try (Response response = call.execute()) {
-            int httpCode = response.code();
-            int headerGrpcStatus = parseGrpcStatus(response.header("grpc-status"));
-            String headerGrpcMessage = decodeGrpcMessage(response.header("grpc-message"));
-
-            if (isAuthExpired(httpCode, headerGrpcStatus) && allowRefresh
-                    && refreshToken != null && !refreshToken.isEmpty()) {
+            if (allowRefresh && refreshToken != null && !refreshToken.isEmpty()
+                    && isJwtExpiredOrNearExpiry(accessToken, System.currentTimeMillis() / 1000L)) {
                 refreshAndRetry(trimmedVin, accessToken, refreshToken,
                         () -> fetchStatusSync(callback, false),
                         callback::onError);
                 return;
             }
-            if (httpCode != 200) {
-                callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
-                return;
-            }
-            if (headerGrpcStatus != -1 && headerGrpcStatus != GRPC_OK) {
-                callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
-                return;
-            }
 
-            ResponseBody body = response.body();
-            byte[] firstFrame = body != null ? ClimateProtoCodec.readFirstGrpcFrame(body.byteStream()) : null;
-            if (firstFrame != null) {
-                // Server-streaming RPC stays open after delivering current status; cancel cleanly.
-                call.cancel();
-                ClimateControlStatus status = ClimateProtoCodec.decodeStatusResponse(firstFrame, System.currentTimeMillis());
-                if (status.hasTemperature) {
-                    storage.setClimateTargetTemp(status.targetTemperatureCelsius);
-                }
-                callback.onSuccess(status, true);
-                return;
-            }
+            byte[] framedRequest = ClimateProtoCodec.frameGrpcMessage(
+                    ClimateProtoCodec.encodeGetStatusRequest(trimmedVin));
+            Request request = buildGrpcRequest(GET_STATUS_PATH, accessToken, framedRequest);
+            Call call = httpClient.newCall(request);
+            try (Response response = call.execute()) {
+                int httpCode = response.code();
+                int headerGrpcStatus = parseGrpcStatus(response.header("grpc-status"));
+                String headerGrpcMessage = decodeGrpcMessage(response.header("grpc-message"));
 
-            // EOF without a message frame: inspect HTTP/2 trailers for gRPC status.
-            Headers trailers = safeTrailers(response);
-            int trailerStatus = trailers != null ? parseGrpcStatus(trailers.get("grpc-status")) : -1;
-            String trailerMessage = trailers != null ? decodeGrpcMessage(trailers.get("grpc-message")) : "";
-            int effectiveGrpc = trailerStatus != -1 ? trailerStatus : headerGrpcStatus;
-            String effectiveMsg = !trailerMessage.isEmpty() ? trailerMessage : headerGrpcMessage;
-
-            if (isAuthExpired(httpCode, effectiveGrpc) && allowRefresh
-                    && refreshToken != null && !refreshToken.isEmpty()) {
-                refreshAndRetry(trimmedVin, accessToken, refreshToken,
-                        () -> fetchStatusSync(callback, false),
-                        callback::onError);
-                return;
-            }
-            if (effectiveGrpc != -1 && effectiveGrpc != GRPC_OK) {
-                callback.onError(formatClimateError(httpCode, effectiveGrpc, effectiveMsg));
-            } else {
-                callback.onError("Togg iklimlendirme servisi boş durum yanıtı döndürdü.");
-            }
-        } catch (IOException ioError) {
-            callback.onError("İklimlendirme durumu okunamadı: bağlantı kurulamadı veya zaman aşımına uğradı.");
-        }
-    }
-
-    void executeCommandSync(boolean activate, double targetTempC, CommandCallback callback, boolean allowRefresh) {
-        storage.setClimateTargetTemp(targetTempC);
-        if (storage.isDemoMode()) {
-            ClimateControlStatus demoStatus = new ClimateControlStatus(activate, targetTempC, true, System.currentTimeMillis());
-            String demoMsg = activate
-                    ? String.format(Locale.US, "Demo Modu: İklimlendirme %.1f°C hedefiyle simüle edildi (gerçek araca gönderilmedi).", targetTempC)
-                    : "Demo Modu: İklimlendirme kapatma simüle edildi (gerçek araca gönderilmedi).";
-            callback.onSuccess(demoStatus, demoMsg, false);
-            return;
-        }
-        if (!storage.hasValidToken()) {
-            callback.onError("Uzaktan iklimlendirme için Togg ID ile giriş yapın.");
-            return;
-        }
-        String vin = storage.getVin();
-        if (vin == null || vin.trim().isEmpty() || storage.isDemoVin()) {
-            callback.onError("Gerçek araç şasi numarası (VIN) olmadan iklimlendirme komutu gönderilemez.");
-            return;
-        }
-
-        final String trimmedVin = vin.trim();
-        final String accessToken = storage.getAccessToken();
-        final String refreshToken = storage.getRefreshToken();
-
-        byte[] framedRequest = ClimateProtoCodec.frameGrpcMessage(
-                ClimateProtoCodec.encodeCommandRequest(trimmedVin, activate, targetTempC));
-        Request request = buildGrpcRequest(SEND_COMMAND_PATH, accessToken, framedRequest);
-        Call call = httpClient.newCall(request);
-        try (Response response = call.execute()) {
-            int httpCode = response.code();
-            int headerGrpcStatus = parseGrpcStatus(response.header("grpc-status"));
-            String headerGrpcMessage = decodeGrpcMessage(response.header("grpc-message"));
-
-            if (isAuthExpired(httpCode, headerGrpcStatus) && allowRefresh
-                    && refreshToken != null && !refreshToken.isEmpty()) {
-                refreshAndRetry(trimmedVin, accessToken, refreshToken,
-                        () -> executeCommandSync(activate, targetTempC, callback, false),
-                        callback::onError);
-                return;
-            }
-            if (httpCode != 200) {
-                callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
-                return;
-            }
-            if (headerGrpcStatus != -1 && headerGrpcStatus != GRPC_OK) {
-                callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
-                return;
-            }
-
-            ResponseBody body = response.body();
-            byte[] frame = null;
-            if (body != null) {
-                InputStream stream = body.byteStream();
-                frame = ClimateProtoCodec.readFirstGrpcFrame(stream);
-                drainQuietly(stream);
-            }
-            Headers trailers = safeTrailers(response);
-            int trailerStatus = trailers != null ? parseGrpcStatus(trailers.get("grpc-status")) : -1;
-            String trailerMessage = trailers != null ? decodeGrpcMessage(trailers.get("grpc-message")) : "";
-            int effectiveGrpc = trailerStatus != -1 ? trailerStatus : headerGrpcStatus;
-            String effectiveMsg = !trailerMessage.isEmpty() ? trailerMessage : headerGrpcMessage;
-
-            if (isAuthExpired(httpCode, effectiveGrpc) && allowRefresh
-                    && refreshToken != null && !refreshToken.isEmpty()) {
-                refreshAndRetry(trimmedVin, accessToken, refreshToken,
-                        () -> executeCommandSync(activate, targetTempC, callback, false),
-                        callback::onError);
-                return;
-            }
-            if (effectiveGrpc != -1 && effectiveGrpc != GRPC_OK) {
-                callback.onError(formatClimateError(httpCode, effectiveGrpc, effectiveMsg));
-                return;
-            }
-
-            ClimateControlStatus.CommandAck ack = ClimateProtoCodec.decodeCommandResponse(frame);
-            if (ack.isExplicitFailure()) {
-                String detail = !ack.commandStatus.isEmpty() ? ack.commandStatus : ack.commandResponseCode;
-                callback.onError("Togg iklimlendirme servisi komutu reddetti (" + detail + ").");
-                return;
-            }
-
-            // Perform readback via GetClimateControlStatus to check if vehicle already reflects state.
-            ClimateControlStatus optimistic = new ClimateControlStatus(activate, targetTempC, true, System.currentTimeMillis());
-            fetchStatusSync(new StatusCallback() {
-                @Override
-                public void onSuccess(ClimateControlStatus verified, boolean isLive) {
-                    ClimateControlStatus merged = verified.hasTemperature
-                            ? verified
-                            : new ClimateControlStatus(verified.active, targetTempC, true, verified.timestampMillis);
-                    if (verified.active == activate) {
-                        String msg = activate
-                                ? String.format(Locale.US, "İklimlendirme %.1f°C hedefiyle etkinleştirildi (%d dk boyunca açık kalır).",
-                                        merged.targetOrDefault(targetTempC), ClimateControlStatus.RUNTIME_MINUTES)
-                                : "İklimlendirme kapatıldı.";
-                        callback.onSuccess(merged, msg, true);
-                    } else {
-                        String reqSuffix = ack.commandRequestId.isEmpty() ? "" : " [İstek: " + shortenId(ack.commandRequestId) + "]";
-                        String msg = (activate
-                                ? String.format(Locale.US, "İklimlendirme başlatma komutu (%.1f°C) Togg sunucusu tarafından kabul edildi. Aracın uyanıp etkinleşmesi 1-2 dakika sürebilir.", targetTempC)
-                                : "İklimlendirme kapatma komutu Togg sunucusu tarafından kabul edildi. Araca iletilmesi 1-2 dakika sürebilir.")
-                                + reqSuffix;
-                        callback.onAccepted(optimistic, msg);
-                    }
-                }
-
-                @Override
-                public void onError(String readbackError) {
-                    String msg = activate
-                            ? String.format(Locale.US, "İklimlendirme başlatma komutu (%.1f°C) sunucuya iletildi; anlık durum geri okunamadı. Aracın uyanması 1-2 dakika sürebilir.", targetTempC)
-                            : "İklimlendirme kapatma komutu sunucuya iletildi; anlık durum geri okunamadı.";
-                    callback.onAccepted(optimistic, msg);
-                }
-            }, false);
-        } catch (IOException ioError) {
-            callback.onError("İklimlendirme komutu yanıtı alınamadı. İnternet bağlantısını ve araç durumunu kontrol edin.");
-        }
-    }
-
-    private Request buildGrpcRequest(String rpcPath, String accessToken, byte[] framedPayload) {
-        return new Request.Builder()
-                .url(baseUrl + rpcPath)
-                .post(RequestBody.create(framedPayload, GRPC_MEDIA_TYPE))
-                .header("content-type", "application/grpc")
-                .header("te", "trailers")
-                .header("grpc-accept-encoding", "identity")
-                .header("user-agent", "dart-grpc/2.0.0")
-                .header("authorization", "Bearer " + accessToken)
-                .build();
-    }
-
-    private void refreshAndRetry(String expectedVin, String previousAccessToken, String refreshToken,
-                                 Runnable retryAction, java.util.function.Consumer<String> onError) {
-        ToggAuthManager.refreshAccessToken(refreshToken, new ToggAuthManager.TokenCallback() {
-            @Override
-            public void onSuccess(String newAccessToken, String newRefreshToken) {
-                if (storage.isDemoMode() || !expectedVin.equals(storage.getVin() != null ? storage.getVin().trim() : "")
-                        || !previousAccessToken.equals(storage.getAccessToken())) {
-                    onError.accept("Hesap veya araç bilgisi değişti. İşlemi yeniden deneyin.");
+                if (isAuthExpired(httpCode, headerGrpcStatus) && allowRefresh
+                        && refreshToken != null && !refreshToken.isEmpty()) {
+                    refreshAndRetry(trimmedVin, accessToken, refreshToken,
+                            () -> fetchStatusSync(callback, false),
+                            callback::onError);
                     return;
                 }
-                storage.setTokens(newAccessToken, newRefreshToken);
+                if (isPermissionDenied(httpCode, headerGrpcStatus) && allowRefresh) {
+                    if (tryRetryIfTokenRotatedOrExpired(trimmedVin, accessToken, refreshToken,
+                            () -> fetchStatusSync(callback, false), callback::onError)) {
+                        return;
+                    }
+                }
+                if (httpCode != 200) {
+                    callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
+                    return;
+                }
+                if (headerGrpcStatus != -1 && headerGrpcStatus != GRPC_OK) {
+                    callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
+                    return;
+                }
+
+                ResponseBody body = response.body();
+                byte[] firstFrame = body != null ? ClimateProtoCodec.readFirstGrpcFrame(body.byteStream()) : null;
+                if (firstFrame != null) {
+                    // Server-streaming RPC stays open after delivering current status; cancel cleanly.
+                    call.cancel();
+                    ClimateControlStatus status = ClimateProtoCodec.decodeStatusResponse(firstFrame, System.currentTimeMillis());
+                    if (status.hasTemperature) {
+                        storage.setClimateTargetTemp(status.targetTemperatureCelsius);
+                    }
+                    callback.onSuccess(status, true);
+                    return;
+                }
+
+                // EOF without a message frame: inspect HTTP/2 trailers for gRPC status.
+                Headers trailers = safeTrailers(response);
+                int trailerStatus = trailers != null ? parseGrpcStatus(trailers.get("grpc-status")) : -1;
+                String trailerMessage = trailers != null ? decodeGrpcMessage(trailers.get("grpc-message")) : "";
+                int effectiveGrpc = trailerStatus != -1 ? trailerStatus : headerGrpcStatus;
+                String effectiveMsg = !trailerMessage.isEmpty() ? trailerMessage : headerGrpcMessage;
+
+                if (isAuthExpired(httpCode, effectiveGrpc) && allowRefresh
+                        && refreshToken != null && !refreshToken.isEmpty()) {
+                    refreshAndRetry(trimmedVin, accessToken, refreshToken,
+                            () -> fetchStatusSync(callback, false),
+                            callback::onError);
+                    return;
+                }
+                if (isPermissionDenied(httpCode, effectiveGrpc) && allowRefresh) {
+                    if (tryRetryIfTokenRotatedOrExpired(trimmedVin, accessToken, refreshToken,
+                            () -> fetchStatusSync(callback, false), callback::onError)) {
+                        return;
+                    }
+                }
+                if (effectiveGrpc != -1 && effectiveGrpc != GRPC_OK) {
+                    callback.onError(formatClimateError(httpCode, effectiveGrpc, effectiveMsg));
+                } else {
+                    callback.onError("Togg iklimlendirme servisi boş durum yanıtı döndürdü.");
+                }
+            } catch (IOException ioError) {
+                callback.onError("İklimlendirme durumu okunamadı: bağlantı kurulamadı veya zaman aşımına uğradı.");
+            }
+        }
+
+        void executeCommandSync(boolean activate, double targetTempC, CommandCallback callback, boolean allowRefresh) {
+            storage.setClimateTargetTemp(targetTempC);
+            if (storage.isDemoMode()) {
+                ClimateControlStatus demoStatus = new ClimateControlStatus(activate, targetTempC, true, System.currentTimeMillis());
+                String demoMsg = activate
+                        ? String.format(Locale.US, "Demo Modu: İklimlendirme %.1f°C hedefiyle simüle edildi (gerçek araca gönderilmedi).", targetTempC)
+                        : "Demo Modu: İklimlendirme kapatma simüle edildi (gerçek araca gönderilmedi).";
+                callback.onSuccess(demoStatus, demoMsg, false);
+                return;
+            }
+            if (!storage.hasValidToken()) {
+                callback.onError("Uzaktan iklimlendirme için Togg ID ile giriş yapın.");
+                return;
+            }
+            String vin = storage.getVin();
+            if (vin == null || vin.trim().isEmpty() || storage.isDemoVin()) {
+                callback.onError("Gerçek araç şasi numarası (VIN) olmadan iklimlendirme komutu gönderilemez.");
+                return;
+            }
+
+            final String trimmedVin = vin.trim();
+            final String accessToken = storage.getAccessToken();
+            final String refreshToken = storage.getRefreshToken();
+
+            if (allowRefresh && refreshToken != null && !refreshToken.isEmpty()
+                    && isJwtExpiredOrNearExpiry(accessToken, System.currentTimeMillis() / 1000L)) {
+                refreshAndRetry(trimmedVin, accessToken, refreshToken,
+                        () -> executeCommandSync(activate, targetTempC, callback, false),
+                        callback::onError);
+                return;
+            }
+
+            byte[] framedRequest = ClimateProtoCodec.frameGrpcMessage(
+                    ClimateProtoCodec.encodeCommandRequest(trimmedVin, activate, targetTempC));
+            Request request = buildGrpcRequest(SEND_COMMAND_PATH, accessToken, framedRequest);
+            Call call = httpClient.newCall(request);
+            try (Response response = call.execute()) {
+                int httpCode = response.code();
+                int headerGrpcStatus = parseGrpcStatus(response.header("grpc-status"));
+                String headerGrpcMessage = decodeGrpcMessage(response.header("grpc-message"));
+
+                if (isAuthExpired(httpCode, headerGrpcStatus) && allowRefresh
+                        && refreshToken != null && !refreshToken.isEmpty()) {
+                    refreshAndRetry(trimmedVin, accessToken, refreshToken,
+                            () -> executeCommandSync(activate, targetTempC, callback, false),
+                            callback::onError);
+                    return;
+                }
+                if (isPermissionDenied(httpCode, headerGrpcStatus) && allowRefresh) {
+                    if (tryRetryIfTokenRotatedOrExpired(trimmedVin, accessToken, refreshToken,
+                            () -> executeCommandSync(activate, targetTempC, callback, false), callback::onError)) {
+                        return;
+                    }
+                }
+                if (httpCode != 200) {
+                    callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
+                    return;
+                }
+                if (headerGrpcStatus != -1 && headerGrpcStatus != GRPC_OK) {
+                    callback.onError(formatClimateError(httpCode, headerGrpcStatus, headerGrpcMessage));
+                    return;
+                }
+
+                ResponseBody body = response.body();
+                byte[] frame = null;
+                if (body != null) {
+                    InputStream stream = body.byteStream();
+                    frame = ClimateProtoCodec.readFirstGrpcFrame(stream);
+                    drainQuietly(stream);
+                }
+                Headers trailers = safeTrailers(response);
+                int trailerStatus = trailers != null ? parseGrpcStatus(trailers.get("grpc-status")) : -1;
+                String trailerMessage = trailers != null ? decodeGrpcMessage(trailers.get("grpc-message")) : "";
+                int effectiveGrpc = trailerStatus != -1 ? trailerStatus : headerGrpcStatus;
+                String effectiveMsg = !trailerMessage.isEmpty() ? trailerMessage : headerGrpcMessage;
+
+                if (isAuthExpired(httpCode, effectiveGrpc) && allowRefresh
+                        && refreshToken != null && !refreshToken.isEmpty()) {
+                    refreshAndRetry(trimmedVin, accessToken, refreshToken,
+                            () -> executeCommandSync(activate, targetTempC, callback, false),
+                            callback::onError);
+                    return;
+                }
+                if (isPermissionDenied(httpCode, effectiveGrpc) && allowRefresh) {
+                    if (tryRetryIfTokenRotatedOrExpired(trimmedVin, accessToken, refreshToken,
+                            () -> executeCommandSync(activate, targetTempC, callback, false), callback::onError)) {
+                        return;
+                    }
+                }
+                if (effectiveGrpc != -1 && effectiveGrpc != GRPC_OK) {
+                    callback.onError(formatClimateError(httpCode, effectiveGrpc, effectiveMsg));
+                    return;
+                }
+
+                ClimateControlStatus.CommandAck ack = ClimateProtoCodec.decodeCommandResponse(frame);
+                if (ack.isExplicitFailure()) {
+                    String detail = !ack.commandStatus.isEmpty() ? ack.commandStatus : ack.commandResponseCode;
+                    callback.onError("Togg iklimlendirme servisi komutu reddetti (" + detail + ").");
+                    return;
+                }
+
+                // Perform readback via GetClimateControlStatus to check if vehicle already reflects state.
+                ClimateControlStatus optimistic = new ClimateControlStatus(activate, targetTempC, true, System.currentTimeMillis());
+                fetchStatusSync(new StatusCallback() {
+                    @Override
+                    public void onSuccess(ClimateControlStatus verified, boolean isLive) {
+                        ClimateControlStatus merged = verified.hasTemperature
+                                ? verified
+                                : new ClimateControlStatus(verified.active, targetTempC, true, verified.timestampMillis);
+                        if (verified.active == activate) {
+                            String msg = activate
+                                    ? String.format(Locale.US, "İklimlendirme %.1f°C hedefiyle etkinleştirildi (%d dk boyunca açık kalır).",
+                                            merged.targetOrDefault(targetTempC), ClimateControlStatus.RUNTIME_MINUTES)
+                                    : "İklimlendirme kapatıldı.";
+                            callback.onSuccess(merged, msg, true);
+                        } else {
+                            String reqSuffix = ack.commandRequestId.isEmpty() ? "" : " [İstek: " + shortenId(ack.commandRequestId) + "]";
+                            String msg = (activate
+                                    ? String.format(Locale.US, "İklimlendirme başlatma komutu (%.1f°C) Togg sunucusu tarafından kabul edildi. Aracın uyanıp etkinleşmesi 1-2 dakika sürebilir.", targetTempC)
+                                    : "İklimlendirme kapatma komutu Togg sunucusu tarafından kabul edildi. Araca iletilmesi 1-2 dakika sürebilir.")
+                                    + reqSuffix;
+                            callback.onAccepted(optimistic, msg);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String readbackError) {
+                        String msg = activate
+                                ? String.format(Locale.US, "İklimlendirme başlatma komutu (%.1f°C) sunucuya iletildi; anlık durum geri okunamadı. Aracın uyanması 1-2 dakika sürebilir.", targetTempC)
+                                : "İklimlendirme kapatma komutu sunucuya iletildi; anlık durum geri okunamadı.";
+                        callback.onAccepted(optimistic, msg);
+                    }
+                }, false);
+            } catch (IOException ioError) {
+                callback.onError("İklimlendirme komutu yanıtı alınamadı. İnternet bağlantısını ve araç durumunu kontrol edin.");
+            }
+        }
+
+        private Request buildGrpcRequest(String rpcPath, String accessToken, byte[] framedPayload) {
+            return new Request.Builder()
+                    .url(baseUrl + rpcPath)
+                    .post(RequestBody.create(framedPayload, GRPC_MEDIA_TYPE))
+                    .header("content-type", "application/grpc")
+                    .header("te", "trailers")
+                    .header("grpc-accept-encoding", "identity")
+                    .header("user-agent", "dart-grpc/2.0.0")
+                    .header("authorization", "Bearer " + accessToken)
+                    .build();
+        }
+
+        private boolean tryRetryIfTokenRotatedOrExpired(String expectedVin, String sentAccessToken,
+                                                         String refreshToken, Runnable retryAction,
+                                                         java.util.function.Consumer<String> onError) {
+            String currentAccess = storage.getAccessToken();
+            if (currentAccess != null && !currentAccess.isEmpty() && !currentAccess.equals(sentAccessToken)) {
                 retryAction.run();
+                return true;
             }
-
-            @Override
-            public void onError(String message) {
-                onError.accept("Togg ID oturum süresi doldu ve yenilenemedi. Lütfen yeniden giriş yapın.");
+            if (refreshToken != null && !refreshToken.isEmpty()
+                    && isJwtExpiredOrNearExpiry(sentAccessToken, System.currentTimeMillis() / 1000L)) {
+                refreshAndRetry(expectedVin, sentAccessToken, refreshToken, retryAction, onError);
+                return true;
             }
-        });
-    }
+            return false;
+        }
 
-    private static boolean isAuthExpired(int httpCode, int grpcStatus) {
-        return httpCode == 401 || grpcStatus == GRPC_UNAUTHENTICATED;
-    }
+        private void refreshAndRetry(String expectedVin, String previousAccessToken, String refreshToken,
+                                     Runnable retryAction, java.util.function.Consumer<String> onError) {
+            ToggAuthManager.refreshAccessToken(refreshToken, new ToggAuthManager.TokenCallback() {
+                @Override
+                public void onSuccess(String newAccessToken, String newRefreshToken) {
+                    if (storage.isDemoMode() || !expectedVin.equals(storage.getVin() != null ? storage.getVin().trim() : "")
+                            || !previousAccessToken.equals(storage.getAccessToken())) {
+                        onError.accept("Hesap veya araç bilgisi değişti. İşlemi yeniden deneyin.");
+                        return;
+                    }
+                    storage.setTokens(newAccessToken, newRefreshToken);
+                    retryAction.run();
+                }
+
+                @Override
+                public void onError(String message) {
+                    onError.accept("Togg ID oturum süresi doldu ve yenilenemedi. Lütfen yeniden giriş yapın.");
+                }
+            });
+        }
+
+        private static boolean isAuthExpired(int httpCode, int grpcStatus) {
+            return httpCode == 401 || grpcStatus == GRPC_UNAUTHENTICATED;
+        }
+
+        private static boolean isPermissionDenied(int httpCode, int grpcStatus) {
+            return httpCode == 403 || grpcStatus == GRPC_PERMISSION_DENIED;
+        }
+
+        static boolean isJwtExpiredOrNearExpiry(String token, long nowEpochSeconds) {
+            if (token == null) return false;
+            String[] parts = token.split("\\.");
+            if (parts.length != 3) return false;
+            try {
+                byte[] decoded = java.util.Base64.getUrlDecoder().decode(parts[1]);
+                org.json.JSONObject claims = new org.json.JSONObject(new String(decoded, StandardCharsets.UTF_8));
+                if (!claims.has("exp") || claims.isNull("exp")) return false;
+                long exp = claims.getLong("exp");
+                return exp > 0 && exp <= nowEpochSeconds + 15L;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
 
     private static int parseGrpcStatus(String raw) {
         if (raw == null || raw.trim().isEmpty()) return -1;

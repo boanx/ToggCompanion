@@ -166,6 +166,71 @@ public class TvaClimateGrpcClientTest {
         assertTrue(error.get().contains("reddedildi"));
     }
 
+    @Test
+    public void detectsExpiredJwtSafelyAndRetriesOnceWhenTokenRotatedConcurrently() {
+        long nowSec = 1_800_000_000L;
+        assertFalse(TvaClimateGrpcClient.isJwtExpiredOrNearExpiry("live-jwt-token", nowSec));
+        assertFalse(TvaClimateGrpcClient.isJwtExpiredOrNearExpiry(fakeJwt(nowSec + 120), nowSec));
+        assertTrue(TvaClimateGrpcClient.isJwtExpiredOrNearExpiry(fakeJwt(nowSec + 10), nowSec));
+        assertTrue(TvaClimateGrpcClient.isJwtExpiredOrNearExpiry(fakeJwt(nowSec - 60), nowSec));
+
+        FakeCredentials creds = new FakeCredentials();
+        creds.accessToken = "stale-token";
+        List<String> authHeaders = new ArrayList<>();
+        OkHttpClient client = new OkHttpClient.Builder()
+                .addInterceptor(chain -> {
+                    Request req = chain.request();
+                    String auth = req.header("authorization");
+                    authHeaders.add(auth);
+                    if ("Bearer stale-token".equals(auth)) {
+                        // Simulate concurrent refresh by TvaApiClient while this call was in flight
+                        creds.accessToken = "rotated-fresh-token";
+                        return new Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_2)
+                                .code(200)
+                                .message("OK")
+                                .header("grpc-status", "7")
+                                .header("grpc-message", "You%20are%20not%20authorized%20to%20perform%20this%20action")
+                                .body(ResponseBody.create(new byte[0], GRPC))
+                                .build();
+                    }
+                    byte[] statusFrame = ClimateProtoCodec.frameGrpcMessage(encodeStatusProto(true, 23.0f));
+                    return new Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_2)
+                            .code(200)
+                            .message("OK")
+                            .header("content-type", "application/grpc")
+                            .body(ResponseBody.create(statusFrame, GRPC))
+                            .build();
+                })
+                .build();
+
+        TvaClimateGrpcClient grpc = new TvaClimateGrpcClient(creds, client, TvaClimateGrpcClient.DEFAULT_BASE_URL);
+        AtomicReference<ClimateControlStatus> got = new AtomicReference<>();
+        AtomicReference<String> err = new AtomicReference<>();
+        grpc.fetchStatusSync(new TvaClimateGrpcClient.StatusCallback() {
+            @Override public void onSuccess(ClimateControlStatus status, boolean isLive) { got.set(status); }
+            @Override public void onError(String message) { err.set(message); }
+        }, true);
+
+        assertNull(err.get());
+        assertNotNull(got.get());
+        assertTrue(got.get().active);
+        assertEquals(2, authHeaders.size());
+        assertEquals("Bearer stale-token", authHeaders.get(0));
+        assertEquals("Bearer rotated-fresh-token", authHeaders.get(1));
+    }
+
+    private static String fakeJwt(long expEpochSeconds) {
+        String header = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"alg\":\"none\"}".getBytes(StandardCharsets.UTF_8));
+        String payload = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(("{\"exp\":" + expEpochSeconds + "}").getBytes(StandardCharsets.UTF_8));
+        return header + "." + payload + ".sig";
+    }
+
     private static byte[] encodeStatusProto(boolean active, float tempC) {
         int bits = Float.floatToRawIntBits(tempC);
         byte[] hvac = new byte[]{

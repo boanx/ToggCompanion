@@ -75,6 +75,90 @@ public class SmartAccessCertificateTest {
         try { SmartAccessCertificate.appendOwnerSignature(data, signature); fail("Wrong key signature"); } catch (IllegalArgumentException expected) { }
     }
 
+    @Test public void supportsConsistentAlternateDateEncodingsAndAllZeroStart() {
+        // MH_DM_YLE: [minute=47, hour=10, day=25, month=12, year_LE16=2026/2027]
+        byte[] mhDm = fixtureWithDates(
+                new byte[] { 47, 10, 25, 12, (byte) (2026 & 255), (byte) (2026 >> 8) },
+                new byte[] { 47, 10, 25, 12, (byte) (2027 & 255), (byte) (2027 >> 8) });
+        SmartAccessCertificate parsedMhDm = SmartAccessCertificate.parse(mhDm, 0);
+        assertEquals(utcMillis(2026, 12, 25, 10, 47), parsedMhDm.validFromMillis);
+        assertEquals(utcMillis(2027, 12, 25, 10, 47), parsedMhDm.validUntilMillis);
+
+        // HM_MD_YLE: [hour=10, minute=47, month=12, day=25, year_LE16=2026/2027]
+        byte[] hmMd = fixtureWithDates(
+                new byte[] { 10, 47, 12, 25, (byte) (2026 & 255), (byte) (2026 >> 8) },
+                new byte[] { 10, 47, 12, 25, (byte) (2027 & 255), (byte) (2027 >> 8) });
+        SmartAccessCertificate parsedHmMd = SmartAccessCertificate.parse(hmMd, 0);
+        assertEquals(utcMillis(2026, 12, 25, 10, 47), parsedHmMd.validFromMillis);
+        assertEquals(utcMillis(2027, 12, 25, 10, 47), parsedHmMd.validUntilMillis);
+
+        // YBE_MD_HM: [year_BE16, month, day, hour, minute]
+        byte[] ybe = fixtureWithDates(
+                new byte[] { (byte) (2026 >> 8), (byte) (2026 & 255), 12, 25, 10, 47 },
+                new byte[] { (byte) (2027 >> 8), (byte) (2027 & 255), 12, 25, 10, 47 });
+        SmartAccessCertificate parsedYbe = SmartAccessCertificate.parse(ybe, 0);
+        assertEquals(utcMillis(2026, 12, 25, 10, 47), parsedYbe.validFromMillis);
+        assertEquals(utcMillis(2027, 12, 25, 10, 47), parsedYbe.validUntilMillis);
+
+        // Two-digit year (high byte 0): [hour, minute, day, month, 26, 0] -> 2026
+        byte[] yy = fixtureWithDates(
+                new byte[] { 10, 47, 25, 12, 26, 0 },
+                new byte[] { 10, 47, 25, 12, 27, 0 });
+        SmartAccessCertificate parsedYy = SmartAccessCertificate.parse(yy, 0);
+        assertEquals(utcMillis(2026, 12, 25, 10, 47), parsedYy.validFromMillis);
+        assertEquals(utcMillis(2027, 12, 25, 10, 47), parsedYy.validUntilMillis);
+
+        // 48-bit little-endian epoch milliseconds
+        long fromMs = utcMillis(2026, 12, 25, 10, 47);
+        long untilMs = utcMillis(2027, 12, 25, 10, 47);
+        byte[] epoch = fixtureWithDates(encodeU48Le(fromMs), encodeU48Le(untilMs));
+        SmartAccessCertificate parsedEpoch = SmartAccessCertificate.parse(epoch, 0);
+        assertEquals(fromMs, parsedEpoch.validFromMillis);
+        assertEquals(untilMs, parsedEpoch.validUntilMillis);
+
+        // All-zero start sentinel with valid end >= 2020-01-01
+        byte[] zeroStart = fixtureWithDates(
+                new byte[] { 0, 0, 0, 0, 0, 0 },
+                new byte[] { 10, 47, 25, 12, (byte) (2027 & 255), (byte) (2027 >> 8) });
+        SmartAccessCertificate parsedZero = SmartAccessCertificate.parse(zeroStart, 0);
+        assertEquals(0L, parsedZero.validFromMillis);
+        assertEquals(untilMs, parsedZero.validUntilMillis);
+
+        // All-zero start AND end must still fail with non-sensitive integer diagnostic
+        byte[] bothZero = fixtureWithDates(new byte[6], new byte[6]);
+        try {
+            SmartAccessCertificate.parse(bothZero, 0);
+            fail("All-zero validity window must be rejected");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("[CERT_DATE]"));
+            assertTrue(expected.getMessage().contains("f=[0,0,0,0,0,0]"));
+            assertTrue(expected.getMessage().contains("u=[0,0,0,0,0,0]"));
+        }
+    }
+
+    @Test public void localTimezoneStartSkewAllowedWithoutExtendingExpiry() throws Exception {
+        long now = System.currentTimeMillis();
+        long startUtcPlus3 = now + 3L * 60 * 60 * 1000;
+        long end = now + 365L * 24 * 60 * 60 * 1000;
+        byte[] bytes = fixture();
+        writeHmDmLe(bytes, 34, startUtcPlus3);
+        writeHmDmLe(bytes, 40, end);
+        byte[] pub = java.util.Arrays.copyOfRange(bytes, 54, 119);
+        JSONObject response = new JSONObject()
+                .put("vin", VIN)
+                .put("certificateBase64", Base64.getEncoder().encodeToString(bytes))
+                .put("timestamp", "1234");
+        SmartAccessCertificate cert = SmartAccessCertificate.parseFromServer(response, VIN, USER, pub);
+        assertTrue(cert.isActiveAt(now));
+        assertFalse(cert.isValidAt(now)); // strict UTC check remains unchanged
+        assertFalse(cert.isActiveAt(cert.validUntilMillis)); // expiry is never extended
+
+        long startTooFar = now + 24L * 60 * 60 * 1000;
+        writeHmDmLe(bytes, 34, startTooFar);
+        SmartAccessCertificate futureCert = SmartAccessCertificate.parse(bytes, 0);
+        assertFalse(futureCert.isActiveAt(now));
+    }
+
     private static byte[] fixture() {
         byte[] bytes = new byte[247]; bytes[0] = 1;
         UUID uuid = UUID.fromString(USER); ByteBuffer.wrap(bytes, 1, 16).putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits());
@@ -82,6 +166,33 @@ public class SmartAccessCertificateTest {
         date(bytes, 34, 2020, 1, 2, 3, 4); date(bytes, 40, 2099, 12, 31, 23, 59);
         bytes[46] = 1; bytes[47] = 1; bytes[48] = 1; bytes[49] = 0; bytes[50] = 1; bytes[54] = 4;
         return bytes;
+    }
+
+    private static byte[] fixtureWithDates(byte[] from, byte[] until) {
+        byte[] bytes = fixture();
+        System.arraycopy(from, 0, bytes, 34, 6);
+        System.arraycopy(until, 0, bytes, 40, 6);
+        return bytes;
+    }
+
+    private static long utcMillis(int year, int month, int day, int hour, int minute) {
+        Calendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+        cal.clear();
+        cal.set(year, month - 1, day, hour, minute, 0);
+        return cal.getTimeInMillis();
+    }
+
+    private static byte[] encodeU48Le(long value) {
+        byte[] out = new byte[6];
+        for (int i = 0; i < 6; i++) out[i] = (byte) ((value >>> (8 * i)) & 255);
+        return out;
+    }
+
+    private static void writeHmDmLe(byte[] bytes, int offset, long millis) {
+        Calendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+        cal.setTimeInMillis(millis);
+        date(bytes, offset, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
     }
 
     private static void date(byte[] bytes, int offset, int year, int month, int day, int hour, int minute) {

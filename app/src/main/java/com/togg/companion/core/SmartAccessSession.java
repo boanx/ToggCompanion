@@ -39,7 +39,7 @@ public final class SmartAccessSession {
 
     public SmartAccessSession(SmartAccessCertificate certificate, byte[] pinnedCarKey,
                               Signer signer, Transport transport, Listener listener) {
-        if (certificate == null || !certificate.isValidAt(System.currentTimeMillis()))
+        if (certificate == null || !certificate.isActiveAt(System.currentTimeMillis()))
             throw new IllegalArgumentException("Geçerli araç sertifikası gerekli.");
         this.certificate = certificate;
         this.carKey = pinnedCarKey == null || pinnedCarKey.length == 0 ? new byte[0]
@@ -71,7 +71,7 @@ public final class SmartAccessSession {
                         : SmartAccessProtocol.RequestState.PACK_COMPLETE, 0, 1));
     }
 
-    public boolean isReady() { return ready && !closed && certificate.isValidAt(System.currentTimeMillis()); }
+    public boolean isReady() { return ready && !closed && certificate.isActiveAt(System.currentTimeMillis()); }
     public SmartAccessProtocol.RawStatus getStatus() { return status; }
     public long getStatusAt() { return statusAt; }
     public void close() {
@@ -270,7 +270,7 @@ public final class SmartAccessSession {
                 if (!incomingStatus.isNewerThan(counter)
                         || !SmartAccessKeyStore.verify(incomingStatus.signedData(), incomingStatus.signature(), carKey))
                     throw new GeneralSecurityException("Araç durum imzası veya sayacı geçersiz.");
-                if (!certificate.isValidAt(System.currentTimeMillis())) throw new GeneralSecurityException("Sertifika süresi doldu.");
+                if (!certificate.isActiveAt(System.currentTimeMillis())) throw new GeneralSecurityException("Sertifika süresi doldu.");
                 counter = incomingStatus.counter; status = incomingStatus.status; statusAt = System.currentTimeMillis();
                 boolean becameReady = !ready; ready = true;
                 boolean commandConfirmed = command != null && commandSent && commandAcknowledged && matches(command, status);

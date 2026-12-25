@@ -2,10 +2,14 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 24 Aralık 2026 (v1.5.0)
+## Güncel durum — 25 Aralık 2026 (v1.5.1)
 
-Telefon sürümü **1.5.0** (`versionCode 8`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
+Telefon sürümü **1.5.1** (`versionCode 9`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
 
+- **v1.5.1 Paylaşılan Anahtar Tarih, İklim JWT ve Bluetooth İzleme Düzeltmeleri:**
+  - **Smart Access sertifika geçerlilik penceresi ([`SmartAccessCertificate`](app/src/main/java/com/togg/companion/core/SmartAccessCertificate.java)):** `validFrom`/`validUntil` çifti artık tutarlı çoklu 6 bayt kodlama (birincil `HM_DM_YLE`, `MH_DM_YLE`, `HM_MD_YLE`, `YBE`/`YLE`, 2 haneli yıl, 48 bit epoch) ve sıfır başlangıç sentinel'i ile doğrulanır; `isActiveAt()` yerel saat (`UTC+3`) başlangıç farkını bitiş tarihini uzatmadan tolere eder ve hata durumunda yalnız hassas olmayan sayısal bayt özeti yazar.
+  - **Uzaktan İklimlendirme JWT yarışı ([`TvaClimateGrpcClient`](app/src/main/java/com/togg/companion/data/remote/TvaClimateGrpcClient.java)):** Süresi dolmuş/dolmak üzere olan JWT'ler gRPC çağrısından önce yenilenir; `PERMISSION_DENIED` (`grpc-status: 7`) / `403` yanıtında başka bir istemci token'ı eşzamanlı döndürdüyse bir kez otomatik yeniden denenir.
+  - **Bluetooth `"Sürüş Aktif"` yeniden denemesi ([`DriveWatchSyncJobService`](app/src/main/java/com/togg/companion/service/DriveWatchSyncJobService.java)):** Tek iş parçacıklı sıralama, üretim sayacı (`LATEST_GEN`), Android `setOverrideDeadline`/`setRequiredNetworkType` düzeltmesi, geçici `IOException` için satır içi yeniden deneme ve Bluetooth kaynaklı zaman aşımlarında gecikmeli `8207` işi eklendi.
 - **v1.5.0 Bulut ABRP Eşitlemesi ve "Sürüş Aktif" Modu:**
   - **Bulut ABRP Telemetri Gönderimi (`0006_cloud_abrp_and_drive_watch.sql` + `backend/src/integrations/abrp-sender.ts`):** `abrp_config` tablosu ve kimlik doğrulamalı `POST/DELETE /api/v1/abrp` ile `POST /api/v1/abrp/send-now` uç noktaları sayesinde ABRP telemetri gönderimi (`api.iternio.com/1/tlm/send`) telefon ön plan servisinden Cloudflare Worker'a taşındı. Yalnız taze ve `vehicleMeasuredAtMs` ilerlemiş ölçümler gönderilir (manuel `"Şimdi Gönder"` hariç); `myTrip` tüketim kuralı, `0`/`null` odometre dışlaması ve ABRP hata izolasyonu korunur.
   - **Emekli telefon servisi ve izin temizliği:** `AbrpSyncService`, `AbrpSyncEngine`, `AbrpClient`, `AbrpActivity` ve `AbrpClientTest` kaldırıldı; `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` ve `WAKE_LOCK` izinleri `AndroidManifest.xml`'den çıkarıldı.

@@ -105,7 +105,7 @@ public final class SmartAccessAccountStorage {
             String json = preferences.getString("certificate_" + subject + "_" + SmartAccessKeyStore.normalizeVin(vin), "");
             if (json.isEmpty()) return null;
             SmartAccessCertificate certificate = SmartAccessCertificate.parseFromServer(new JSONObject(json), vin, subject, publicKey);
-            return certificate.isOwner || !certificate.isValidAt(System.currentTimeMillis()) ? null : certificate;
+            return certificate.isOwner || !certificate.isActiveAt(System.currentTimeMillis()) ? null : certificate;
         } catch (Exception ignored) { return null; }
     }
 

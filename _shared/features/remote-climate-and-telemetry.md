@@ -45,6 +45,9 @@ Trumore 2.1.25/2.1.26 AOT (`libapp.so`) incelemesiyle doğrulanan uzaktan ikliml
 4. **25 Aralık 2026 Canlı T10F El Sıkışma Düzeltmeleri (`v1.5.2`):**
    - Önbellekli SAM anahtarı varken `[0x10, PACK_COMPLETE (2), 0, 1]` gönderimi T10F SAM donanım yazılımını sertifika sıfırlama döngüsüne soktuğu için `SmartAccessSession` artık başlangıçta ve sertifika sonrasında her zaman `FIRST_PACK_WAITING (0, 1)` gönderir; sabitlenmiş anahtarla gelen `0x21` eşleşmesi veya doğrudan `0x27` akışı güvenli biçimde doğrulanır.
    - Uçuşta çakışan yinelenen `0x10`/`0x11` `FIRST_PACK_WAITING` istekleri, zaten gönderilmiş bloğun yinelenen `PRE_PACK_RECEIVED` onayı, `0x11`/`0x12` sıfır uzunluklu `PACK_COMPLETE` onayları ve `ownNonce` (`0x27`) sonrası zararsız onaylar oturumu kesmeden işlenir; `0x26` durum bildirimleri için ayrı `statusIncoming` birleştirici kullanılır ve `VehicleBleManager.sessionFailure` hassas olmayan yerel hata nedenini `SESSION_ERROR` satırına yazar.
+5. **25 Aralık 2026 Sertifika Sonrası `0x10` Döngüsü ve Sabit İmza (`v1.5.3`):**
+   - Canlı `v1.5.2` günlüğü (`ToggCompanion_(2)-7ivbsd.log`), `PACK_COMPLETE (0, 0)` sonrasında hemen gönderilen `[0x10, FIRST, 0, 1]` paketinin her bağlantıda SAM'i sertifika başına döndürdüğünü gösterdi. `onRequest(PACK_COMPLETE)` artık anlık `0x10` göndermez; `start(false)` yolu da `awaitingCarKey = true` ayarlar ve yalnızca 1.5 saniyelik tam sessizlik durumunda oturum başına tek seferlik `POST_CERT_IDLE_NUDGE` gönderilir.
+   - `SmartAccessCertificate.toDiagnosticSummary()` hassas olmayan meta veriyi (`v/owner/perms/fromMs/untilMs/f/u/mode`) loglara ekler. `:app` ve `:wear` debug derlemeleri sabit `gradle/debug.keystore` dosyasını paylaşarak kaldırmadan güncelleme sağlar.
 
 ## 3. Bulut (`VehicleInfo` + gRPC) ve BLE (`SAM_APP_STATUS_MSG`) Telemetri Envanteri
 

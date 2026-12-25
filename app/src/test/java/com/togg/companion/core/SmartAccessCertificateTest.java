@@ -159,6 +159,19 @@ public class SmartAccessCertificateTest {
         assertFalse(futureCert.isActiveAt(now));
     }
 
+    @Test public void diagnosticSummaryExcludesSensitiveIdentifiersAndKeys() {
+        SmartAccessCertificate cert = SmartAccessCertificate.parse(fixture(), 1234);
+        String summary = cert.toDiagnosticSummary();
+        assertTrue(summary.contains("v=1"));
+        assertTrue(summary.contains("owner=true"));
+        assertTrue(summary.contains("perms=1/0/1"));
+        assertTrue(summary.contains("f=["));
+        assertTrue(summary.contains("u=["));
+        assertTrue(summary.contains("mode=1"));
+        assertFalse(summary.contains(VIN));
+        assertFalse(summary.contains(USER));
+    }
+
     private static byte[] fixture() {
         byte[] bytes = new byte[247]; bytes[0] = 1;
         UUID uuid = UUID.fromString(USER); ByteBuffer.wrap(bytes, 1, 16).putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits());

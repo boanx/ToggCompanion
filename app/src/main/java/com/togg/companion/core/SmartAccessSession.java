@@ -32,7 +32,7 @@ public final class SmartAccessSession {
     private int incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
     private long counter = -1;
     private volatile long statusAt;
-    private boolean certificateAccepted, phoneProofAccepted, carProofAccepted, carKeyVerifiedInSession;
+    private boolean certificateAccepted, phoneProofAccepted, carProofAccepted, carKeyVerifiedInSession, postCertNudgeSent;
     private volatile boolean ready, closed;
     private volatile SmartAccessProtocol.RawStatus status;
     private SmartAccessProtocol.CarCommand command;
@@ -56,6 +56,8 @@ public final class SmartAccessSession {
     public void start(boolean initiateExchange) {
         if (closed || started) return;
         started = true;
+        incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
+        awaitingCarKey = true;
         // A certificate request received while provisioning is replayed by the
         // manager. Do not initiate a second exchange ahead of that request.
         if (!initiateExchange) {
@@ -64,8 +66,6 @@ public final class SmartAccessSession {
         }
         // Always initiate with FIRST_PACK_WAITING (0, 1): live T10F SAM firmware treats
         // PACK_COMPLETE (2, 0, 1) as a certificate reset/re-request loop.
-        incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
-        awaitingCarKey = true;
         listener.onStage("Araç anahtarı ve sertifika alışverişi başlatılıyor.");
         transport.send(SmartAccessProtocol.encodeRequest(incomingRequest,
                 SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
@@ -198,13 +198,11 @@ public final class SmartAccessSession {
         outgoing = null;
         if (frame.commandId == SmartAccessProtocol.REQUEST_USER_CERTIFICATE) {
             certificateAccepted = true;
-            listener.onStage("Kullanıcı sertifikası araç tarafından alındı; araç anahtarı doğrulanıyor.");
+            incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
             if (!carKeyVerifiedInSession && samNonce == null) {
-                incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
                 awaitingCarKey = true;
-                transport.send(SmartAccessProtocol.encodeRequest(incomingRequest,
-                        SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
             }
+            listener.onStage("Kullanıcı sertifikası araç tarafından alındı; araç anahtarı doğrulanıyor.");
         } else if (frame.commandId == SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE) {
             if (!certificateAccepted || samNonce == null)
                 throw new IllegalArgumentException("Beklenmeyen challenge onayı.");
@@ -321,6 +319,25 @@ public final class SmartAccessSession {
             default:
                 throw new IllegalArgumentException("Desteklenmeyen BLE veri mesajı.");
         }
+    }
+
+    public boolean isAwaitingPostCertificateResponse() {
+        return !closed && started && certificateAccepted && !carKeyVerifiedInSession
+                && samNonce == null && !phoneProofAccepted && !carProofAccepted && outgoing == null;
+    }
+
+    /**
+     * Sends at most one FIRST_PACK_WAITING nudge per session if SAM remains silent for 1.5s
+     * after acknowledging the user certificate (e.g. when start(false) skipped initial 0x10).
+     */
+    public boolean nudgeCarKeyRequestIfIdle() {
+        if (!isAwaitingPostCertificateResponse() || postCertNudgeSent) return false;
+        postCertNudgeSent = true;
+        incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
+        awaitingCarKey = true;
+        transport.send(SmartAccessProtocol.encodeRequest(incomingRequest,
+                SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
+        return true;
     }
 
     public void requestStatus() {

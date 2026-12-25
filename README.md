@@ -2,10 +2,13 @@
 
 Samsung telefonlar ve Samsung Galaxy Watch (Wear OS 3/4/5) akıllı saatler için Togg T10F araçlarına özel geliştirilmiş hafif, batarya dostu ve AMOLED siyah temalı yerel yardımcı ekosistem.
 
-## Güncel durum — 25 Aralık 2026 (v1.5.2)
+## Güncel durum — 25 Aralık 2026 (v1.5.3)
 
-Telefon sürümü **1.5.2** (`versionCode 10`), saat sürümü **1.3.1** (`versionCode 2`). Güncel depo şunları içerir:
+Telefon sürümü **1.5.3** (`versionCode 11`), saat sürümü **1.5.3** (`versionCode 3`). Güncel depo şunları içerir:
 
+- **v1.5.3 Sertifika Sonrası `0x10` Döngü Düzeltmesi ve Sabit CI İmza Anahtarı:**
+  - **Sertifika sonrası `0x10` sıfırlama döngüsü kaldırıldı ([`SmartAccessSession`](app/src/main/java/com/togg/companion/core/SmartAccessSession.java)):** `onRequest(PACK_COMPLETE)` artık sertifika onayı sonrası hemen `[0x10, FIRST, 0, 1]` göndererek SAM modülünü sıfırlamaz; `start(false)` yolu da `awaitingCarKey = true` ayarlayarak doğrudan `0x21` yanıtını kabul eder. SAM 1.5 saniye sessiz kalırsa [`VehicleBleManager`](app/src/main/java/com/togg/companion/core/VehicleBleManager.java) oturum başına tek seferlik `POST_CERT_IDLE_NUDGE` gönderir ve hassas olmayan `toDiagnosticSummary()` meta verisini (`v/owner/perms/fromMs/untilMs/f/u/mode`) loglar.
+  - **Sabit `gradle/debug.keystore`:** Telefon (`:app`) ve saat (`:wear`) debug derlemeleri artık her CI çalıştırmasında aynı imza anahtarını kullanır; sonraki sürümler verileri silmeden üzerine güncellenebilir.
 - **v1.5.2 Canlı T10F Smart Access BLE El Sıkışma Düzeltmeleri:**
   - **Uçuşta çakışan `0x10`/`0x11` istekleri ve çift `PRE_PACK_RECEIVED` ([`SmartAccessSession`](app/src/main/java/com/togg/companion/core/SmartAccessSession.java)):** `0x21` sertifika veya `0x22` challenge yanıtı yoldayken gelen yinelenen `FIRST_PACK_WAITING` istekleri ve zaten gönderilmiş blok için tekrarlanan `PRE_PACK_RECEIVED` onayları artık oturumu kesmez; `0x11`/`0x12` için sıfır uzunluklu `PACK_COMPLETE` onayları ve `ownNonce` (`0x27`) sonrası zararsız onaylar kabul edilir.
   - **Önbellekli SAM anahtarı başlatması & ayrı durum birleştirici:** Başlangıç ve sertifika sonrası istekler her zaman `FIRST_PACK_WAITING (0, 1)` kullanır (canlı T10F SAM'in `PACK_COMPLETE (2, 0, 1)` sonrasında sertifika döngüsüne girmesi önlendi); `0x26` durum akışı için ayrı `statusIncoming` birleştirici eklendi ve `VehicleBleManager.sessionFailure` hassas olmayan yerel hata nedenini `SESSION_ERROR` kaydına ekler.

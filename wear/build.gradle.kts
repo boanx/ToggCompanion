@@ -10,8 +10,17 @@ android {
         applicationId = "com.togg.companion"
         minSdk = 30
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.3.1"
+        versionCode = 3
+        versionName = "1.5.3"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file("gradle/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     compileOptions {

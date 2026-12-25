@@ -104,7 +104,7 @@ public final class VehicleBleManager {
     private int negotiatedMtu = 23, generation, setupGeneration;
     private long txCount, rxCount, lastStatusAt;
     private String sessionVin = "", sessionTruId = "", sessionAccount = "";
-    private Runnable authTimeout, commandTimeout, writeTimeout, statusPoll, connectionTimeout;
+    private Runnable authTimeout, commandTimeout, writeTimeout, statusPoll, connectionTimeout, postCertNudge;
 
     private VehicleBleManager(Context context) {
         appContext = context.getApplicationContext();
@@ -200,7 +200,7 @@ public final class VehicleBleManager {
                         .putString("account", currentAccount()).commit())
                     throw new IllegalStateException("Paylaşılan Smart Access bağlamı saklanamadı.");
                 certificate = value;
-                record("GUEST_CERTIFICATE_ACCEPTED");
+                record("GUEST_CERTIFICATE_ACCEPTED " + value.toDiagnosticSummary());
                 if (isGattReady() && !isDemoConnected()) beginAuthentication(callback);
                 else {
                     setAccessState(AccessState.TRANSPORT_READY, "Paylaşılan sertifika hazır. BLE bağlanıp oturumu açın.");
@@ -617,7 +617,7 @@ public final class VehicleBleManager {
                                     trustPrefs.edit().putString("tru_id", truId).putString("vin", vin)
                                             .putBoolean("owner", owner).putBoolean("guest_phone_key", false)
                                             .putString("account", account).apply();
-                                    record("CERTIFICATE_ACCEPTED");
+                                    record("CERTIFICATE_ACCEPTED " + value.toDiagnosticSummary());
                                     if (isGattReady()) beginAuthentication(callback);
                                     else {
                                         setAccessState(AccessState.TRANSPORT_READY, "Sertifika alındı. BLE bağlanıp oturumu açın.");
@@ -697,6 +697,7 @@ public final class VehicleBleManager {
             int epoch = generation;
             String pinKey = "sam_key." + digest(truId + "|" + vin);
             byte[] pinned = Base64.decode(trustPrefs.getString(pinKey, ""), Base64.NO_WRAP);
+            record("AUTH_CERT " + certificate.toDiagnosticSummary() + " pinned=" + (pinned.length != 0));
             authenticationCallback = callback;
             session = new SmartAccessSession(certificate, pinned,
                     data -> guestPhoneKey ? keyStore.signPhoneKey(truId, data) : keyStore.sign(truId, vin, data),
@@ -757,13 +758,30 @@ public final class VehicleBleManager {
                 }
             }
             session.start(!certificateRequestQueued);
-            authTimeout = () -> sessionFailure("Yetkilendirme yanıtı alınamadı. Araçtaki erişim cihazları ekranını ve BLE bağlantısını kontrol edin.");
+            authTimeout = () -> {
+                String message = session != null && session.isAwaitingPostCertificateResponse()
+                        ? "Araç sertifika paketini aldı ancak anahtar/challenge göndermedi. Trumore'da eski paylaşılan anahtarları silip aracın bulutla eşleştiğini kontrol edin."
+                        : "Yetkilendirme yanıtı alınamadı. Araçtaki erişim cihazları ekranını ve BLE bağlantısını kontrol edin.";
+                sessionFailure(message);
+            };
             main.postDelayed(authTimeout, 30000);
             while (session != null && !deferredFrames.isEmpty()) session.receive(deferredFrames.removeFirst());
+            schedulePostCertNudgeIfNeeded(epoch, session);
         } catch (Exception error) {
             authenticationCallback = callback;
             sessionFailure("Smart Access oturumu açılamadı: " + error.getMessage());
         }
+    }
+    private void schedulePostCertNudgeIfNeeded(int epoch, SmartAccessSession active) {
+        cancel(postCertNudge);
+        if (active == null || !active.isAwaitingPostCertificateResponse()) return;
+        postCertNudge = () -> {
+            if (epoch != generation || session != active) return;
+            if (active.nudgeCarKeyRequestIfIdle()) {
+                record("POST_CERT_IDLE_NUDGE");
+            }
+        };
+        main.postDelayed(postCertNudge, 1500);
     }
     private void startStatusPolling(int epoch) {
         cancel(statusPoll);
@@ -882,7 +900,10 @@ public final class VehicleBleManager {
             return;
         }
         if (!validSessionBinding()) { sessionFailure("Oturum veya VIN değişti."); return; }
-        session.receive(bytes);
+        cancel(postCertNudge);
+        SmartAccessSession active = session;
+        active.receive(bytes);
+        schedulePostCertNudgeIfNeeded(generation, session);
     }
     private void enqueueWrite(byte[] bytes) {
         if (!isGattReady() || gatt == null || writeChar == null) { sessionFailure("BLE GATT yazma kanalı hazır değil."); return; }
@@ -931,7 +952,7 @@ public final class VehicleBleManager {
         setAccessState(AccessState.ERROR, message);
     }
     private void clearSession(String message) {
-        cancel(authTimeout); cancel(commandTimeout); cancel(writeTimeout); cancel(statusPoll);
+        cancel(authTimeout); cancel(commandTimeout); cancel(writeTimeout); cancel(statusPoll); cancel(postCertNudge);
         if (session != null) session.close(); session = null;
         writeQueue.clear(); writeBusy = false; activeWriteChar = null; lastStatusAt = 0;
         AccessCallback auth = authenticationCallback; authenticationCallback = null;

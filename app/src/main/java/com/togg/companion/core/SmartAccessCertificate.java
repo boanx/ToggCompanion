@@ -294,6 +294,16 @@ public final class SmartAccessCertificate {
                 + "mode=" + u8(bytes, 47);
     }
 
+    /** Non-sensitive diagnostic summary: emits only version, flags, validity epoch ms, and date/mode integers. */
+    public String toDiagnosticSummary() {
+        return "v=" + version
+                + " owner=" + isOwner
+                + " perms=" + (canDoorOpen ? 1 : 0) + "/" + (canTrunkOpen ? 1 : 0) + "/" + (canDrive ? 1 : 0)
+                + " fromMs=" + validFromMillis
+                + " untilMs=" + validUntilMillis
+                + " " + formatDateDiagnostic(rawCertificate);
+    }
+
     private static void encodeDate(byte[] bytes, int offset, long millis) {
         GregorianCalendar calendar = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
         calendar.setTimeInMillis(millis);

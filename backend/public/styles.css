@@ -227,6 +227,11 @@ h3 {
   box-shadow: inset 0 0 0 1px rgba(0, 194, 214, 0.4);
 }
 
+.trip-row.uncalculated {
+  opacity: 0.52;
+  filter: grayscale(0.75);
+}
+
 .trip-row-title {
   font-weight: 700;
   font-size: 0.92rem;
@@ -245,32 +250,44 @@ h3 {
 }
 
 .trip-score-badge {
-  min-width: 54px;
+  min-width: 58px;
   text-align: center;
-  padding: 6px 8px;
+  padding: 6px 9px;
   border-radius: 10px;
   font-weight: 800;
-  font-size: 0.95rem;
-  background: rgba(139, 155, 176, 0.14);
+  font-size: 0.92rem;
+  background: rgba(100, 116, 139, 0.16);
+  border: 1px solid rgba(100, 116, 139, 0.35);
 }
 
-.score-good {
-  color: var(--status-green);
-  background: rgba(16, 185, 129, 0.14);
+.score-red {
+  color: var(--status-red);
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.5);
 }
 
-.score-neutral {
-  color: var(--accent-togg);
-  background: rgba(0, 194, 214, 0.14);
-}
-
-.score-warn {
+.score-amber {
   color: var(--status-amber);
-  background: rgba(245, 158, 11, 0.14);
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.5);
 }
 
-.score-muted {
+.score-blue {
+  color: var(--accent-blue);
+  background: rgba(62, 145, 255, 0.18);
+  border: 1px solid rgba(62, 145, 255, 0.5);
+}
+
+.score-green {
+  color: var(--status-green);
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(16, 185, 129, 0.5);
+}
+
+.score-gray {
   color: var(--text-muted);
+  background: rgba(100, 116, 139, 0.15);
+  border: 1px solid rgba(100, 116, 139, 0.35);
   font-size: 0.8rem;
 }
 
@@ -696,4 +713,27 @@ h3 {
 .btn-del:hover {
   background: rgba(239, 68, 68, 0.22);
 }
+
+.invoice-actions-cell {
+  display: flex;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.btn-row-action {
+  appearance: none;
+  border: 1px solid var(--border-glass);
+  background: var(--bg-tile);
+  color: var(--text-secondary);
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.btn-row-action:hover {
+  border-color: var(--accent-togg);
+  color: var(--accent-togg);
+}
+
 

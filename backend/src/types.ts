@@ -275,6 +275,14 @@ export interface ResidualDistributionSummary {
   residuals: number[];
 }
 
+export interface WeeklyCurveStatus {
+  weekKey: string;
+  computedAtMs: number;
+  nextRefreshAtMs: number;
+  sampleCount: number;
+  isBootstrap: boolean;
+}
+
 export type CostEntryType = 'sarj' | 'isgaliye' | 'hediye_karti' | 'ev_sarji';
 
 export interface CostSettings {

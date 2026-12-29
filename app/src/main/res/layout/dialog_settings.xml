@@ -93,6 +93,26 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:text="Araç İsmi"
+            android:textColor="@color/text_muted"
+            android:textSize="11.5sp" />
+
+        <EditText
+            android:id="@+id/et_vehicle_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@color/card_inner"
+            android:hint="Togg T10F Fastback"
+            android:padding="10dp"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
             android:text="Plaka"
             android:textColor="@color/text_muted"
             android:textSize="11.5sp" />
@@ -129,7 +149,7 @@
             android:textSize="14sp" />
     </LinearLayout>
 
-    <!-- Group 2: Bulut ve Bağlantılar -->
+    <!-- Group 2: Yakınlık Anahtarı ve Bağlantılar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -141,32 +161,8 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:text="Bulut ve Bağlantılar"
-            android:textColor="@color/accent_togg"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btn_settings_trip_history"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
             android:layout_marginBottom="8dp"
-            android:background="@drawable/btn_outline"
-            android:text="Bulut Yolculuk Kaydı"
-            android:textAllCaps="false"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btn_settings_cost_tracking"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/btn_outline"
-            android:text="Tüketim Maliyeti ve Faturalar"
-            android:textAllCaps="false"
+            android:text="Yakınlık Anahtarı ve Bağlantılar"
             android:textColor="@color/accent_togg"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -175,9 +171,8 @@
             android:id="@+id/tv_settings_key_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:layout_marginBottom="6dp"
-            android:text="Dijital Anahtar: Kurulum bekleniyor"
+            android:layout_marginBottom="8dp"
+            android:text="Yakınlık Anahtarı: Kurulum bekleniyor"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 
@@ -194,10 +189,10 @@
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
                 android:background="@drawable/btn_outline"
-                android:text="Dijital Anahtar"
+                android:text="Yakınlık Anahtarı"
                 android:textAllCaps="false"
                 android:textColor="@color/accent_purple"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <Button
@@ -214,6 +209,105 @@
         </LinearLayout>
 
         <Button
+            android:id="@+id/btn_settings_car_bluetooth"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:background="@drawable/btn_outline"
+            android:text="Araç Bluetooth Cihazı Seç"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_togg"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Group 3: Bulut, ABRP ve Tüketim Maliyeti -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="14dp"
+        android:background="@drawable/tile_bg"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:text="Bulut, ABRP ve Tüketim Maliyeti"
+            android:textColor="@color/accent_togg"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_settings_cloud_setup"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/btn_outline"
+            android:text="Bulut Sunucu ve Yolculuk Kurulumu"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_settings_abrp_config"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/btn_outline"
+            android:text="Bulut ABRP Ayarları"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_settings_cost_tariff"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/btn_outline"
+            android:text="Tarife ve Ev Şarjı Ayarları"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_togg"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_settings_add_invoice"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/btn_outline"
+                android:text="+ Fatura Ekle"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btn_settings_import_invoices"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/btn_outline"
+                android:text="JSON Fatura İçe Aktar"
+                android:textAllCaps="false"
+                android:textColor="@color/accent_togg"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <Button
             android:id="@+id/btn_settings_odometer_export"
             android:layout_width="match_parent"
             android:layout_height="42dp"
@@ -222,21 +316,9 @@
             android:textAllCaps="false"
             android:textColor="@color/text_secondary"
             android:textSize="12.5sp" />
-
-        <Button
-            android:id="@+id/btn_settings_abrp_shortcut"
-            android:layout_width="match_parent"
-            android:layout_height="42dp"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/btn_outline"
-            android:text="ABRP ve Harita"
-            android:textAllCaps="false"
-            android:textColor="@color/text_secondary"
-            android:textSize="12.5sp"
-            android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Group 3: Görünüm ve Araçlar -->
+    <!-- Group 4: Görünüm ve Araçlar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

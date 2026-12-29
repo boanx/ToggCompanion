@@ -119,8 +119,7 @@ final class DirectionsPage {
         watchEnabled.setOnCheckedChangeListener((view, checked) -> {
             if (updating) return;
             if (!storage.hasTripBackendConfig()) {
-                message("Önce Bulut Yolculuk Kurulumunu tamamlayın.");
-                openCloudSetup();
+                message("Önce Ayarlar (⚙) ekranından Bulut Kurulumunu tamamlayın.");
                 render();
                 return;
             }
@@ -133,11 +132,6 @@ final class DirectionsPage {
             DriveWatchSyncJobService.enqueue(activity, checked, "manual");
             render();
         });
-
-        Button btnPickBt = outlineButton("Araç Bluetooth Cihazı Seç", R.color.accent_togg);
-        card.addView(btnPickBt, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
-        btnPickBt.setOnClickListener(v -> showCarBluetoothPickerDialog());
 
         return card;
     }
@@ -183,15 +177,14 @@ final class DirectionsPage {
         abrpEnabled.setOnCheckedChangeListener((view, checked) -> {
             if (updating) return;
             if (!storage.hasTripBackendConfig()) {
-                message("Önce Bulut Yolculuk Kurulumunu tamamlayın.");
-                openCloudSetup();
+                message("Önce Ayarlar (⚙) ekranından Bulut Kurulumunu tamamlayın.");
                 render();
                 return;
             }
             String localToken = storage.getAbrpToken();
             if (checked && !storage.hasCloudAbrpToken() && localToken.isEmpty()) {
+                message("Önce Ayarlar (⚙) > Bulut ABRP Ayarları bölümünden anahtar girin.");
                 render();
-                showAbrpSettingsDialog();
                 return;
             }
             if (abrpBusy) {
@@ -224,21 +217,16 @@ final class DirectionsPage {
                     });
         });
 
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-
         Button btnSend = outlineButton("Şimdi Gönder", R.color.accent_togg);
-        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
-        b1.setMarginEnd(dp(4));
-        row.addView(btnSend, b1);
+        card.addView(btnSend, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
         btnSend.setOnClickListener(v -> {
             if (!storage.hasTripBackendConfig()) {
-                message("Önce Bulut Yolculuk Kurulumunu tamamlayın.");
-                openCloudSetup();
+                message("Önce Ayarlar (⚙) ekranından Bulut Kurulumunu tamamlayın.");
                 return;
             }
             if (!storage.hasCloudAbrpToken()) {
-                showAbrpSettingsDialog();
+                message("Önce Ayarlar (⚙) > Bulut ABRP Ayarları bölümünden anahtar girin.");
                 return;
             }
             btnSend.setEnabled(false);
@@ -265,14 +253,6 @@ final class DirectionsPage {
             });
         });
 
-        Button btnSettings = outlineButton("ABRP Ayarı", R.color.text_primary);
-        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, dp(40), 1f);
-        b2.setMarginStart(dp(4));
-        row.addView(btnSettings, b2);
-        btnSettings.setOnClickListener(v -> showAbrpSettingsDialog());
-
-        card.addView(row);
-
         Button btnOpen = outlineButton("ABRP Uygulamasını Aç", R.color.text_secondary);
         LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
@@ -293,17 +273,17 @@ final class DirectionsPage {
         return card;
     }
 
-    private void showCarBluetoothPickerDialog() {
+    public static void showCarBluetoothPickerDialog(Activity activity, SecureTokenStorage storage, Runnable onChanged) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         if (Build.VERSION.SDK_INT >= 31
                 && activity.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, REQ_BT_CONNECT);
-            message("Eşleşmiş cihazları listelemek için Bluetooth izni verin.");
+            Toast.makeText(activity, "Eşleşmiş cihazları listelemek için Bluetooth izni verin.", Toast.LENGTH_SHORT).show();
             return;
         }
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
         if (adapter == null) {
-            message("Bu cihazda Bluetooth desteği bulunamadı.");
+            Toast.makeText(activity, "Bu cihazda Bluetooth desteği bulunamadı.", Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -346,7 +326,7 @@ final class DirectionsPage {
                 }
             }
         } catch (SecurityException ignored) {
-            message("Bluetooth izni gerekli.");
+            Toast.makeText(activity, "Bluetooth izni gerekli.", Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -367,22 +347,24 @@ final class DirectionsPage {
                     }
                     ToggAppWidgetProvider.updateAllWidgets(activity);
                     DriveWatchSyncJobService.notifyListenersOnMainThread();
-                    render();
-                    message(chosenAddr.isEmpty()
+                    if (onChanged != null) onChanged.run();
+                    Toast.makeText(activity, chosenAddr.isEmpty()
                             ? "Otomatik Bluetooth tetiklemesi kapatıldı."
-                            : "Seçildi: " + chosenName);
+                            : "Seçildi: " + chosenName, Toast.LENGTH_SHORT).show();
                     dialog.dismiss();
                 })
                 .setNegativeButton(R.string.btn_cancel, null)
                 .show();
     }
 
-    private void showAbrpSettingsDialog() {
+    public static void showAbrpSettingsDialog(Activity activity, SecureTokenStorage storage,
+                                              TripBackendApiClient backendClient, Runnable onChanged) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
+        float d = activity.getResources().getDisplayMetrics().density;
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(activity.getColor(R.color.card_bg));
-        box.setPadding(dp(20), dp(16), dp(20), dp(10));
+        box.setPadding(Math.round(20 * d), Math.round(16 * d), Math.round(20 * d), Math.round(10 * d));
 
         TextView tokenLbl = new TextView(activity);
         tokenLbl.setText(storage.hasCloudAbrpToken()
@@ -400,11 +382,11 @@ final class DirectionsPage {
         token.setText(storage.hasCloudAbrpToken() ? "" : storage.getAbrpToken());
         token.setTextColor(activity.getColor(R.color.text_primary));
         token.setBackgroundResource(R.drawable.tile_bg);
-        token.setPadding(dp(12), dp(10), dp(12), dp(10));
+        token.setPadding(Math.round(12 * d), Math.round(10 * d), Math.round(12 * d), Math.round(10 * d));
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tLp.topMargin = dp(4);
-        tLp.bottomMargin = dp(12);
+        tLp.topMargin = Math.round(4 * d);
+        tLp.bottomMargin = Math.round(12 * d);
         box.addView(token, tLp);
 
         TextView capLbl = new TextView(activity);
@@ -438,14 +420,13 @@ final class DirectionsPage {
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             if (!storage.hasTripBackendConfig()) {
-                message("Önce Bulut Yolculuk Kurulumunu tamamlayın.");
+                Toast.makeText(activity, "Önce Ayarlar (⚙) ekranından Bulut Kurulumunu tamamlayın.", Toast.LENGTH_SHORT).show();
                 dialog.dismiss();
-                openCloudSetup();
                 return;
             }
             String value = token.getText().toString().trim();
             if (value.isEmpty() && !storage.hasCloudAbrpToken()) {
-                message("ABRP anahtarını girin.");
+                Toast.makeText(activity, "ABRP anahtarını girin.", Toast.LENGTH_SHORT).show();
                 return;
             }
             double cap = capacity.getCheckedRadioButtonId() == standard.getId() ? 52.4 : 88.5;
@@ -458,8 +439,8 @@ final class DirectionsPage {
                         public void onSuccess(TripEfficiencyRecord.AbrpCloudInfo abrp) {
                             activity.runOnUiThread(() -> {
                                 if (activity.isDestroyed()) return;
-                                render();
-                                message("ABRP bulut ayarları kaydedildi.");
+                                if (onChanged != null) onChanged.run();
+                                Toast.makeText(activity, "ABRP bulut ayarları kaydedildi.", Toast.LENGTH_SHORT).show();
                                 dialog.dismiss();
                             });
                         }
@@ -469,15 +450,11 @@ final class DirectionsPage {
                             activity.runOnUiThread(() -> {
                                 if (activity.isDestroyed()) return;
                                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
-                                message(err);
+                                Toast.makeText(activity, err, Toast.LENGTH_SHORT).show();
                             });
                         }
                     });
         });
-    }
-
-    private void openCloudSetup() {
-        activity.startActivity(new Intent(activity, TripHistoryActivity.class));
     }
 
     void close() {

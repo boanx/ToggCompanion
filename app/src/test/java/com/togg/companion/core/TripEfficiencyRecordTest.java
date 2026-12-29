@@ -251,4 +251,39 @@ public class TripEfficiencyRecordTest {
         TripEfficiencyRecord.TripListPayload btPayload = TripEfficiencyRecord.parseTripsPayload(btWatchJson);
         assertEquals("Canlı · Sürüş Aktif (BT · 1 dk)", btPayload.status.formatSummaryTr());
     }
+
+    @Test
+    public void scoreTierAndPercentFormattingMatchSpec() {
+        assertEquals(TripEfficiencyRecord.ScoreTier.GRAY, TripEfficiencyRecord.resolveScoreTier(null));
+        assertEquals(TripEfficiencyRecord.ScoreTier.RED, TripEfficiencyRecord.resolveScoreTier(0));
+        assertEquals(TripEfficiencyRecord.ScoreTier.RED, TripEfficiencyRecord.resolveScoreTier(30));
+        assertEquals(TripEfficiencyRecord.ScoreTier.AMBER, TripEfficiencyRecord.resolveScoreTier(31));
+        assertEquals(TripEfficiencyRecord.ScoreTier.AMBER, TripEfficiencyRecord.resolveScoreTier(60));
+        assertEquals(TripEfficiencyRecord.ScoreTier.BLUE, TripEfficiencyRecord.resolveScoreTier(61));
+        assertEquals(TripEfficiencyRecord.ScoreTier.BLUE, TripEfficiencyRecord.resolveScoreTier(80));
+        assertEquals(TripEfficiencyRecord.ScoreTier.GREEN, TripEfficiencyRecord.resolveScoreTier(81));
+        assertEquals(TripEfficiencyRecord.ScoreTier.GREEN, TripEfficiencyRecord.resolveScoreTier(100));
+        assertEquals("—", TripEfficiencyRecord.formatScorePercent(null));
+        assertEquals("%0", TripEfficiencyRecord.formatScorePercent(-5));
+        assertEquals("%74", TripEfficiencyRecord.formatScorePercent(74));
+        assertEquals("%100", TripEfficiencyRecord.formatScorePercent(120));
+    }
+
+    @Test
+    public void parsesWeeklyCurveMetadataWhenPresent() throws Exception {
+        String json = "{"
+                + "\"trips\":[],"
+                + "\"status\":{"
+                + "\"providerKind\":\"live\","
+                + "\"liveSecretsConfigured\":true,"
+                + "\"drivingState\":\"PARKED\","
+                + "\"modelVersion\":\"ridge-hvac-v1.0\","
+                + "\"weeklyCurve\":{\"weekKey\":\"2026-12-28\",\"computedAtMs\":1798426800000,\"nextRefreshAtMs\":1799031600000,\"sampleCount\":14,\"isBootstrap\":false}"
+                + "}}";
+        TripEfficiencyRecord.TripListPayload payload = TripEfficiencyRecord.parseTripsPayload(json);
+        assertNotNull(payload.status.weeklyCurve);
+        assertEquals("2026-12-28", payload.status.weeklyCurve.weekKey);
+        assertEquals(14, payload.status.weeklyCurve.sampleCount);
+        assertFalse(payload.status.weeklyCurve.isBootstrap);
+    }
 }

@@ -11,6 +11,7 @@ import type {
   ProviderCostSummary,
   TelemetrySample,
 } from '../types.ts';
+import { ToggCloudHttpError } from '../providers/live-telemetry-provider.ts';
 
 const ISTANBUL_OFFSET_MS = 3 * 3600_000; // Turkey uses permanent UTC+3
 const DAY_MS = 24 * 3600_000;
@@ -41,6 +42,19 @@ export function toIstanbulDate(epochMs: number): string {
 
 export function istanbulMiddayMs(dateStr: string): number {
   return Date.parse(`${dateStr}T09:00:00Z`); // 12:00 Europe/Istanbul
+}
+
+function parseDateUtcMs(dateStr: string): number {
+  return Date.parse(`${dateStr}T00:00:00Z`);
+}
+
+function addDaysStr(dateStr: string, deltaDays: number): string {
+  const ms = parseDateUtcMs(dateStr) + deltaDays * DAY_MS;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function daysBetweenDates(startDate: string, endDate: string): number {
+  return Math.round((parseDateUtcMs(endDate) - parseDateUtcMs(startDate)) / DAY_MS);
 }
 
 function isValidDateString(value: unknown): value is string {
@@ -536,6 +550,93 @@ export async function ingestInvoicesPayload(
   };
 }
 
+export async function updateInvoiceById(
+  db: D1Database,
+  invoiceId: string,
+  rawBody: Record<string, unknown>,
+  nowMs: number
+): Promise<ChargingInvoiceRecord | null> {
+  const existingRow = await db
+    .prepare('SELECT * FROM charging_invoices WHERE id = ? LIMIT 1')
+    .bind(invoiceId)
+    .first<Record<string, unknown>>();
+  if (!existingRow) return null;
+
+  const existing = mapInvoiceRow(existingRow);
+  const merged: Record<string, unknown> = {
+    tarih: rawBody.tarih ?? rawBody.chargedDate ?? rawBody.chargedAt ?? existing.chargedDate,
+    saglayici: rawBody.saglayici ?? rawBody.provider ?? existing.provider,
+    tur: rawBody.tur ?? rawBody.entryType ?? existing.entryType,
+    fatura_no: rawBody.fatura_no ?? rawBody.invoiceNo ?? existing.invoiceNo,
+    kwh: rawBody.kwh !== undefined ? rawBody.kwh : existing.kwh,
+    tutar_tl: rawBody.tutar_tl ?? rawBody.totalTry ?? existing.totalTry,
+    kaynak: rawBody.kaynak ?? rawBody.sourceNote ?? rawBody.source ?? existing.sourceNote,
+    pdf_mevcut: rawBody.pdf_mevcut ?? rawBody.pdfAvailable ?? existing.pdfAvailable,
+    odometer_km: rawBody.odometer_km ?? rawBody.odometerKm ?? existing.odometerKm,
+  };
+
+  const normalized = normalizeInvoiceObject(merged, existing.entryType);
+  if (!normalized) {
+    throw new ToggCloudHttpError('INVALID_INVOICE', 400, 'Geçerli fatura bilgileri girin.');
+  }
+
+  let dedupKey = normalized.dedupKey;
+  const collision = await db
+    .prepare('SELECT id FROM charging_invoices WHERE dedup_key = ? AND id != ? LIMIT 1')
+    .bind(dedupKey, invoiceId)
+    .first<{ id: string }>();
+  if (collision) {
+    dedupKey = `${normalized.dedupKey}:${invoiceId}`.slice(0, 160);
+  }
+
+  const linkedOdo =
+    normalized.odometerKm ??
+    existing.odometerKm ??
+    (await resolveOdometerNearDate(db, normalized.chargedDate, normalized.chargedAtMs));
+
+  await db
+    .prepare(
+      `UPDATE charging_invoices
+       SET dedup_key = ?,
+           invoice_no = ?,
+           charged_date = ?,
+           charged_at_ms = ?,
+           provider = ?,
+           entry_type = ?,
+           kwh = ?,
+           total_try = ?,
+           unit_price_try = ?,
+           pdf_available = ?,
+           source_note = ?,
+           odometer_km = ?,
+           updated_at_ms = ?
+       WHERE id = ?`
+    )
+    .bind(
+      dedupKey,
+      normalized.invoiceNo,
+      normalized.chargedDate,
+      normalized.chargedAtMs,
+      normalized.provider,
+      normalized.entryType,
+      normalized.kwh,
+      normalized.totalTry,
+      normalized.unitPriceTry,
+      normalized.pdfAvailable ? 1 : 0,
+      normalized.sourceNote,
+      linkedOdo,
+      nowMs,
+      invoiceId
+    )
+    .run();
+
+  const updatedRow = await db
+    .prepare('SELECT * FROM charging_invoices WHERE id = ? LIMIT 1')
+    .bind(invoiceId)
+    .first<Record<string, unknown>>();
+  return updatedRow ? mapInvoiceRow(updatedRow) : null;
+}
+
 export async function deleteInvoiceById(db: D1Database, invoiceId: string): Promise<boolean> {
   const existing = await db
     .prepare('SELECT id FROM charging_invoices WHERE id = ? LIMIT 1')
@@ -809,12 +910,12 @@ export async function getCostOverview(
       .all<Record<string, unknown>>(),
     db
       .prepare(
-        `SELECT last_odometer_km FROM poller_state
+        `SELECT last_odometer_km, last_vehicle_measured_at_ms FROM poller_state
          WHERE last_odometer_km IS NOT NULL
          ORDER BY updated_at_ms DESC
          LIMIT 1`
       )
-      .first<{ last_odometer_km: number }>(),
+      .first<{ last_odometer_km: number; last_vehicle_measured_at_ms: number | null }>(),
     db
       .prepare(
         `SELECT MAX(odometer_km) AS max_odo FROM telemetry_observations WHERE odometer_km IS NOT NULL`
@@ -959,6 +1060,15 @@ export async function getCostOverview(
     const prev = dayOdoMap.get(d);
     dayOdoMap.set(d, prev ? { min: Math.min(prev.min, odo), max: Math.max(prev.max, odo) } : { min: odo, max: odo });
   }
+  const pollerOdoVal = finiteOrNull(pollerRow?.last_odometer_km);
+  if (pollerOdoVal !== null && pollerOdoVal > 0) {
+    const pollerDate = toIstanbulDate(finiteOrNull(pollerRow?.last_vehicle_measured_at_ms) ?? nowMs);
+    const prev = dayOdoMap.get(pollerDate);
+    dayOdoMap.set(
+      pollerDate,
+      prev ? { min: Math.min(prev.min, pollerOdoVal), max: Math.max(prev.max, pollerOdoVal) } : { min: pollerOdoVal, max: pollerOdoVal }
+    );
+  }
 
   const dayTripMap = new Map<string, { count: number; distKm: number; kwh: number }>();
   for (const t of tripRes.results) {
@@ -973,8 +1083,14 @@ export async function getCostOverview(
   }
 
   const dayInvMap = new Map<string, { count: number; kwh: number; totalTry: number }>();
+  let earliestDatedInvoice: string | null = null;
   for (const inv of allInvoices) {
     if (!inv.chargedDate) continue;
+    if (isValidDateString(inv.chargedDate)) {
+      if (earliestDatedInvoice === null || inv.chargedDate < earliestDatedInvoice) {
+        earliestDatedInvoice = inv.chargedDate;
+      }
+    }
     if (inv.entryType === 'hediye_karti' && !settings.includeGiftCards) continue;
     if (inv.entryType === 'isgaliye' && !settings.includeIdleFees) continue;
     const cur = dayInvMap.get(inv.chargedDate) ?? { count: 0, kwh: 0, totalTry: 0 };
@@ -982,6 +1098,76 @@ export async function getCostOverview(
     cur.kwh += inv.kwh;
     cur.totalTry += inv.totalTry;
     dayInvMap.set(inv.chargedDate, cur);
+  }
+
+  // Reconstruct pre-first-anchor odometer progression and cutoff boundary interpolation so
+  // multi-month windows (e.g. 90 days) do not discard distance driven before the first anchor.
+  const odoDatesAsc = Array.from(dayOdoMap.keys()).sort();
+  const checkpoints: Array<{ date: string; odo: number }> = [];
+  let runningMaxOdo = 0;
+  for (const d of odoDatesAsc) {
+    const span = dayOdoMap.get(d)!;
+    runningMaxOdo = Math.max(runningMaxOdo, span.max);
+    checkpoints.push({ date: d, odo: runningMaxOdo });
+  }
+
+  let addedOriginDate: string | null = null;
+  let firstAnchorDate: string | null = null;
+  if (odoDatesAsc.length > 0 && earliestDatedInvoice !== null && earliestDatedInvoice < odoDatesAsc[0]) {
+    firstAnchorDate = odoDatesAsc[0];
+    const firstOdoVal = dayOdoMap.get(firstAnchorDate)!.min;
+    const originDate = addDaysStr(earliestDatedInvoice, -1);
+    const preSpanDays = Math.max(1, daysBetweenDates(originDate, firstAnchorDate));
+    let originOdo = 0;
+    if (firstOdoVal / preSpanDays > 300) {
+      const lastCp = checkpoints[checkpoints.length - 1];
+      const postSpanDays = Math.max(1, daysBetweenDates(firstAnchorDate, lastCp.date));
+      const postGain = Math.max(0, lastCp.odo - firstOdoVal);
+      const dailyRate = postSpanDays >= 3 && postGain > 0 ? postGain / postSpanDays : 50;
+      originOdo = Math.max(0, round(firstOdoVal - dailyRate * preSpanDays, 2));
+    }
+    checkpoints.unshift({ date: originDate, odo: originOdo });
+    dayOdoMap.set(originDate, { min: originOdo, max: originOdo });
+    addedOriginDate = originDate;
+  }
+
+  const interpolateOdoAtDate = (targetDate: string): number | null => {
+    if (checkpoints.length < 2) return null;
+    for (let i = 0; i < checkpoints.length - 1; i++) {
+      const a = checkpoints[i];
+      const b = checkpoints[i + 1];
+      if (targetDate >= a.date && targetDate <= b.date) {
+        const spanDays = Math.max(1, daysBetweenDates(a.date, b.date));
+        const offsetDays = daysBetweenDates(a.date, targetDate);
+        return round(a.odo + ((b.odo - a.odo) * offsetDays) / spanDays, 2);
+      }
+    }
+    return null;
+  };
+
+  if (addedOriginDate && firstAnchorDate) {
+    for (const d of [...dayInvMap.keys(), ...dayTripMap.keys()]) {
+      if (d > addedOriginDate && d < firstAnchorDate && !dayOdoMap.has(d)) {
+        const interp = interpolateOdoAtDate(d);
+        if (interp !== null) {
+          dayOdoMap.set(d, { min: interp, max: interp });
+        }
+      }
+    }
+  }
+
+  if (days < 3650 && checkpoints.length >= 2) {
+    const boundaryPrevDate = addDaysStr(cutoffDate, -1);
+    if (
+      !dayOdoMap.has(boundaryPrevDate) &&
+      boundaryPrevDate > checkpoints[0].date &&
+      boundaryPrevDate < checkpoints[checkpoints.length - 1].date
+    ) {
+      const bOdo = interpolateOdoAtDate(boundaryPrevDate);
+      if (bOdo !== null) {
+        dayOdoMap.set(boundaryPrevDate, { min: bOdo, max: bOdo });
+      }
+    }
   }
 
   const allDatesSet = new Set<string>([

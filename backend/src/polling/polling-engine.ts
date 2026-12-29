@@ -14,6 +14,7 @@ import type {
   TelemetrySample,
   TripCountersSnapshot,
   VehicleQuickSnapshot,
+  WeeklyCurveStatus,
 } from '../types.ts';
 import { maybePushSampleToAbrp } from '../integrations/abrp-sender.ts';
 import { trackChargingSessionSample } from '../costs/cost-tracker.ts';
@@ -24,10 +25,14 @@ import {
 import {
   CONSUMPTION_MODEL_VERSION,
   computeOutOfSampleResiduals,
+  fitWeeklyConsumptionModels,
   predictExpectedConsumption,
+  predictWithWeeklyModels,
   type ModelTripFeatures,
+  type WeeklyFittedModelsSnapshot,
 } from '../model/consumption-model.ts';
 import {
+  MIN_NORMAL_RESIDUALS,
   analyzeResidualDistribution,
   scoreTripEfficiency,
 } from '../model/efficiency-scorer.ts';
@@ -234,6 +239,239 @@ export async function setDriveWatchMode(
  * - Timeouts, network errors, and stale/delayed samples never transition `DRIVING` -> `PARKED`.
  * - Deduplicated completed-trip ingestion on both `DRIVING -> PARKED` and parked polls.
  */
+const IST_OFFSET_MS = 3 * 3600_000; // Europe/Istanbul is permanent UTC+3
+const WEEK_MS = 7 * 24 * 3600_000;
+
+export interface MondayCurveWindow {
+  cutoffMs: number;
+  nextRefreshMs: number;
+  weekKey: string;
+}
+
+export interface StoredWeeklyCurveSnapshot {
+  sourceKey: string;
+  weekKey: string;
+  scheduledCutoffMs: number;
+  computedAtMs: number;
+  isBootstrap: boolean;
+  sampleCount: number;
+  models: WeeklyFittedModelsSnapshot | null;
+  distribution: ResidualDistributionSummary | null;
+}
+
+/**
+ * Returns the most recent Monday 06:00 Europe/Istanbul (03:00 UTC) timestamp <= nowMs.
+ */
+export function getMostRecentMonday0600IstanbulMs(nowMs: number): MondayCurveWindow {
+  const istNowMs = nowMs + IST_OFFSET_MS;
+  const istDate = new Date(istNowMs);
+  const daysSinceMon = (istDate.getUTCDay() + 6) % 7;
+  let candidateIstMs = Date.UTC(
+    istDate.getUTCFullYear(),
+    istDate.getUTCMonth(),
+    istDate.getUTCDate() - daysSinceMon,
+    6,
+    0,
+    0,
+    0
+  );
+  if (istNowMs < candidateIstMs) {
+    candidateIstMs -= WEEK_MS;
+  }
+  const cutoffMs = candidateIstMs - IST_OFFSET_MS;
+  const nextRefreshMs = cutoffMs + WEEK_MS;
+  const labelDate = new Date(candidateIstMs);
+  const y = labelDate.getUTCFullYear();
+  const m = String(labelDate.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(labelDate.getUTCDate()).padStart(2, '0');
+  return {
+    cutoffMs,
+    nextRefreshMs,
+    weekKey: `${y}-${m}-${d}T06:00+03:00`,
+  };
+}
+
+function parseCurveSnapshotRow(row: Record<string, unknown> | null): StoredWeeklyCurveSnapshot | null {
+  if (!row) return null;
+  let models: WeeklyFittedModelsSnapshot | null = null;
+  let distribution: ResidualDistributionSummary | null = null;
+  try {
+    if (typeof row.models_json === 'string' && row.models_json.length > 2) {
+      const parsed = JSON.parse(row.models_json) as WeeklyFittedModelsSnapshot;
+      if (parsed && parsed.variants && parsed.variants['000']) {
+        models = parsed;
+      }
+    }
+  } catch {
+    models = null;
+  }
+  try {
+    if (typeof row.distribution_json === 'string' && row.distribution_json.length > 2) {
+      const parsed = JSON.parse(row.distribution_json) as ResidualDistributionSummary;
+      if (parsed && Array.isArray(parsed.residuals)) {
+        distribution = parsed;
+      }
+    }
+  } catch {
+    distribution = null;
+  }
+  return {
+    sourceKey: String(row.source_key),
+    weekKey: String(row.week_key),
+    scheduledCutoffMs: Number(row.scheduled_cutoff_ms ?? 0),
+    computedAtMs: Number(row.computed_at_ms ?? 0),
+    isBootstrap: Number(row.is_bootstrap ?? 0) === 1,
+    sampleCount: Number(row.sample_count ?? 0),
+    models,
+    distribution,
+  };
+}
+
+export async function ensureWeeklyEfficiencyCurve(
+  db: D1Database,
+  sourceKey: string,
+  nowMs: number,
+  force = false
+): Promise<StoredWeeklyCurveSnapshot | null> {
+  const window = getMostRecentMonday0600IstanbulMs(nowMs);
+  const existingRow = await db
+    .prepare('SELECT * FROM efficiency_curve_snapshots WHERE source_key = ? LIMIT 1')
+    .bind(sourceKey)
+    .first<Record<string, unknown>>();
+  const existing = parseCurveSnapshotRow(existingRow);
+
+  if (!force && existing && existing.weekKey === window.weekKey && existing.sampleCount >= MIN_NORMAL_RESIDUALS) {
+    return existing;
+  }
+
+  let trainingFeatures: ModelTripFeatures[] = [];
+  let isBootstrap = false;
+
+  if (!force && (!existing || existing.weekKey !== window.weekKey)) {
+    const mondayFeatures = await loadHistoricalCalibrationFeatures(
+      db,
+      sourceKey,
+      undefined,
+      window.cutoffMs
+    );
+    if (mondayFeatures.length >= MIN_NORMAL_RESIDUALS) {
+      trainingFeatures = mondayFeatures;
+      isBootstrap = false;
+    } else {
+      const fallbackFeatures = await loadHistoricalCalibrationFeatures(db, sourceKey);
+      if (
+        fallbackFeatures.length >= MIN_NORMAL_RESIDUALS &&
+        (!existing || existing.sampleCount < MIN_NORMAL_RESIDUALS)
+      ) {
+        trainingFeatures = fallbackFeatures;
+        isBootstrap = true;
+      } else if (existing && existing.sampleCount >= MIN_NORMAL_RESIDUALS) {
+        return existing;
+      }
+    }
+  } else {
+    trainingFeatures = await loadHistoricalCalibrationFeatures(
+      db,
+      sourceKey,
+      undefined,
+      force ? nowMs : window.cutoffMs
+    );
+    if (trainingFeatures.length < MIN_NORMAL_RESIDUALS) {
+      const allFeatures = await loadHistoricalCalibrationFeatures(db, sourceKey);
+      if (allFeatures.length >= MIN_NORMAL_RESIDUALS) {
+        trainingFeatures = allFeatures;
+        isBootstrap = true;
+      }
+    }
+  }
+
+  if (trainingFeatures.length < MIN_NORMAL_RESIDUALS) {
+    return existing;
+  }
+
+  const models = fitWeeklyConsumptionModels(trainingFeatures);
+  const residuals = computeOutOfSampleResiduals(trainingFeatures);
+  const distribution = analyzeResidualDistribution(residuals);
+  if (!models || distribution.supportedMethod === null) {
+    return existing;
+  }
+
+  await db
+    .prepare(
+      `INSERT INTO efficiency_curve_snapshots (
+         source_key, week_key, scheduled_cutoff_ms, computed_at_ms,
+         is_bootstrap, sample_count, models_json, distribution_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source_key) DO UPDATE SET
+         week_key = excluded.week_key,
+         scheduled_cutoff_ms = excluded.scheduled_cutoff_ms,
+         computed_at_ms = excluded.computed_at_ms,
+         is_bootstrap = excluded.is_bootstrap,
+         sample_count = excluded.sample_count,
+         models_json = excluded.models_json,
+         distribution_json = excluded.distribution_json`
+    )
+    .bind(
+      sourceKey,
+      window.weekKey,
+      window.cutoffMs,
+      nowMs,
+      isBootstrap ? 1 : 0,
+      trainingFeatures.length,
+      JSON.stringify(models),
+      JSON.stringify(distribution)
+    )
+    .run();
+
+  return {
+    sourceKey,
+    weekKey: window.weekKey,
+    scheduledCutoffMs: window.cutoffMs,
+    computedAtMs: nowMs,
+    isBootstrap,
+    sampleCount: trainingFeatures.length,
+    models,
+    distribution,
+  };
+}
+
+export async function getWeeklyCurveStatus(
+  db: D1Database,
+  sourceKey: string | null | undefined,
+  nowMs: number
+): Promise<WeeklyCurveStatus> {
+  const window = getMostRecentMonday0600IstanbulMs(nowMs);
+  if (!sourceKey) {
+    return {
+      weekKey: window.weekKey,
+      computedAtMs: 0,
+      nextRefreshAtMs: window.nextRefreshMs,
+      sampleCount: 0,
+      isBootstrap: false,
+    };
+  }
+  const row = await db
+    .prepare('SELECT week_key, computed_at_ms, is_bootstrap, sample_count FROM efficiency_curve_snapshots WHERE source_key = ? LIMIT 1')
+    .bind(sourceKey)
+    .first<{ week_key: string; computed_at_ms: number; is_bootstrap: number; sample_count: number }>();
+  if (!row) {
+    return {
+      weekKey: window.weekKey,
+      computedAtMs: 0,
+      nextRefreshAtMs: window.nextRefreshMs,
+      sampleCount: 0,
+      isBootstrap: false,
+    };
+  }
+  return {
+    weekKey: String(row.week_key),
+    computedAtMs: Number(row.computed_at_ms ?? 0),
+    nextRefreshAtMs: window.nextRefreshMs,
+    sampleCount: Number(row.sample_count ?? 0),
+    isBootstrap: Number(row.is_bootstrap ?? 0) === 1,
+  };
+}
+
 export async function runScheduledPollTick(
   db: D1Database,
   provider: TelemetryProvider,
@@ -243,6 +481,13 @@ export async function runScheduledPollTick(
   const timeoutMs = Math.max(25, options.timeoutMs ?? 8_000);
   const workerId = options.workerId ?? `worker-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
   const stateId = provider.sourceKey;
+
+  // Refresh the weekly Monday 06:00 Istanbul efficiency curve on schedule even when parked polling is not due.
+  try {
+    await ensureWeeklyEfficiencyCurve(db, stateId, nowMs);
+  } catch {
+    // Non-fatal: polling must still continue even if curve refresh encounters an unexpected state.
+  }
 
   await db
     .prepare(
@@ -1636,29 +1881,66 @@ async function ingestCompletedTripIfNew(
       warmupCooldownDeltaC,
     };
 
-    const prediction = predictExpectedConsumption(targetFeatures, historicalFeatures);
-    if (!prediction) {
-      withheldReason = 'INSUFFICIENT_CALIBRATION';
-      dataStatusLabel = 'Kalibrasyon sürüyor';
-    } else {
-      expectedKwhPer100Km = prediction.expectedConsumptionKwhPer100Km;
-      residualKwhPer100Km = prediction.residualKwhPer100Km;
-      calibrationTripCount = prediction.calibrationTripCount;
+    const activeCurve = await ensureWeeklyEfficiencyCurve(db, sourceKey, endedAtMs).catch(
+      () => null
+    );
 
-      const loocvResiduals = computeOutOfSampleResiduals(historicalFeatures);
-      const scored = scoreTripEfficiency(
-        summary.averageConsumptionKwhPer100Km,
-        expectedKwhPer100Km,
-        loocvResiduals
-      );
-
-      if (scored.score === null) {
-        withheldReason = scored.withheldReason ?? 'INSUFFICIENT_CALIBRATION';
+    if (
+      activeCurve &&
+      activeCurve.models &&
+      activeCurve.distribution &&
+      activeCurve.distribution.supportedMethod !== null &&
+      activeCurve.sampleCount >= MIN_NORMAL_RESIDUALS
+    ) {
+      const prediction = predictWithWeeklyModels(targetFeatures, activeCurve.models);
+      if (!prediction) {
+        withheldReason = 'INSUFFICIENT_CALIBRATION';
         dataStatusLabel = 'Kalibrasyon sürüyor';
       } else {
-        efficiencyScore = scored.score;
-        scoringMethod = scored.scoringMethod;
-        dataStatusLabel = 'Puanlandı';
+        expectedKwhPer100Km = prediction.expectedConsumptionKwhPer100Km;
+        residualKwhPer100Km = prediction.residualKwhPer100Km;
+        calibrationTripCount = prediction.calibrationTripCount;
+
+        const scored = scoreTripEfficiency(
+          summary.averageConsumptionKwhPer100Km,
+          expectedKwhPer100Km,
+          activeCurve.distribution.residuals
+        );
+
+        if (scored.score === null) {
+          withheldReason = scored.withheldReason ?? 'INSUFFICIENT_CALIBRATION';
+          dataStatusLabel = 'Kalibrasyon sürüyor';
+        } else {
+          efficiencyScore = scored.score;
+          scoringMethod = scored.scoringMethod;
+          dataStatusLabel = 'Puanlandı';
+        }
+      }
+    } else {
+      const prediction = predictExpectedConsumption(targetFeatures, historicalFeatures);
+      if (!prediction) {
+        withheldReason = 'INSUFFICIENT_CALIBRATION';
+        dataStatusLabel = 'Kalibrasyon sürüyor';
+      } else {
+        expectedKwhPer100Km = prediction.expectedConsumptionKwhPer100Km;
+        residualKwhPer100Km = prediction.residualKwhPer100Km;
+        calibrationTripCount = prediction.calibrationTripCount;
+
+        const loocvResiduals = computeOutOfSampleResiduals(historicalFeatures);
+        const scored = scoreTripEfficiency(
+          summary.averageConsumptionKwhPer100Km,
+          expectedKwhPer100Km,
+          loocvResiduals
+        );
+
+        if (scored.score === null) {
+          withheldReason = scored.withheldReason ?? 'INSUFFICIENT_CALIBRATION';
+          dataStatusLabel = 'Kalibrasyon sürüyor';
+        } else {
+          efficiencyScore = scored.score;
+          scoringMethod = scored.scoringMethod;
+          dataStatusLabel = 'Puanlandı';
+        }
       }
     }
   }
@@ -1783,11 +2065,30 @@ async function countValidCalibrationTrips(db: D1Database, sourceKey: string): Pr
 export async function loadHistoricalCalibrationFeatures(
   db: D1Database,
   sourceKey: string,
-  excludeTripId?: string
+  excludeTripId?: string,
+  maxEndedAtMs?: number
 ): Promise<ModelTripFeatures[]> {
-  const rows = await db
-    .prepare(
-      `SELECT id, distance_km, duration_minutes, actual_consumption_kwh_per_100km,
+  const hasCutoff = maxEndedAtMs !== undefined && Number.isFinite(maxEndedAtMs);
+  const query = hasCutoff
+    ? `SELECT id, distance_km, duration_minutes, actual_consumption_kwh_per_100km,
+              route_bearing_deg, heating_degree_minutes, cooling_degree_minutes,
+              hvac_auto_ratio, fan_speed_time_weighted, warmup_cooldown_delta_c,
+              observation_coverage_ratio, hvac_coverage_ratio
+       FROM trips
+       WHERE source_key = ?
+         AND ended_measured_at_ms <= ?
+         AND (
+           hvac_coverage_ratio >= 0.60
+           OR (
+             observation_coverage_ratio >= 0.50
+             AND outside_temp_mean_c IS NOT NULL
+             AND cabin_temp_end_c IS NOT NULL
+           )
+         )
+         AND (score_withheld_reason IS NULL OR score_withheld_reason = 'INSUFFICIENT_CALIBRATION')
+         AND distance_km >= 1.0
+       ORDER BY ended_measured_at_ms ASC`
+    : `SELECT id, distance_km, duration_minutes, actual_consumption_kwh_per_100km,
               route_bearing_deg, heating_degree_minutes, cooling_degree_minutes,
               hvac_auto_ratio, fan_speed_time_weighted, warmup_cooldown_delta_c,
               observation_coverage_ratio, hvac_coverage_ratio
@@ -1803,10 +2104,12 @@ export async function loadHistoricalCalibrationFeatures(
          )
          AND (score_withheld_reason IS NULL OR score_withheld_reason = 'INSUFFICIENT_CALIBRATION')
          AND distance_km >= 1.0
-       ORDER BY ended_measured_at_ms ASC`
-    )
-    .bind(sourceKey)
-    .all<CalibrationRow>();
+       ORDER BY ended_measured_at_ms ASC`;
+
+  const stmt = hasCutoff
+    ? db.prepare(query).bind(sourceKey, maxEndedAtMs)
+    : db.prepare(query).bind(sourceKey);
+  const rows = await stmt.all<CalibrationRow>();
 
   return rows.results
     .filter((r) => r.id !== excludeTripId)
@@ -1841,6 +2144,23 @@ export async function getCalibrationDistributionForTrip(
   sourceKey: string,
   excludeTripId?: string
 ): Promise<ResidualDistributionSummary> {
+  try {
+    const snapRow = await db
+      .prepare('SELECT * FROM efficiency_curve_snapshots WHERE source_key = ? LIMIT 1')
+      .bind(sourceKey)
+      .first<Record<string, unknown>>();
+    const parsed = parseCurveSnapshotRow(snapRow);
+    if (
+      parsed &&
+      parsed.distribution &&
+      parsed.distribution.supportedMethod !== null &&
+      parsed.sampleCount >= MIN_NORMAL_RESIDUALS
+    ) {
+      return parsed.distribution;
+    }
+  } catch {
+    // Fall back to direct calculation if snapshot row unavailable.
+  }
   const features = await loadHistoricalCalibrationFeatures(db, sourceKey, excludeTripId);
   const residuals = computeOutOfSampleResiduals(features);
   return analyzeResidualDistribution(residuals);

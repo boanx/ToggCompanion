@@ -21,6 +21,7 @@ const MIGRATIONS = [
   join(__dirname, '..', 'migrations', '0005_live_trip_tracking.sql'),
   join(__dirname, '..', 'migrations', '0006_cloud_abrp_and_drive_watch.sql'),
   join(__dirname, '..', 'migrations', '0007_charging_costs.sql'),
+  join(__dirname, '..', 'migrations', '0008_weekly_efficiency_curve.sql'),
 ];
 
 const API_TOKEN = 'cost-test-api-token-123456';
@@ -284,3 +285,146 @@ test('cost API routes enforce auth and support single import, settings update, a
   assert.equal(after.settings.homeTariffTryPerKwh, 3.25);
   db.close();
 });
+
+test('reconstructs pre-first-anchor odometer so 90-day distance is ~3x 30-day distance', async () => {
+  const db = createDb();
+  const nowMs = Date.parse('2026-12-29T18:00:00Z');
+
+  // Seed earliest invoice 2026-09-23 + anchors starting 2026-11-15 @ 4499 km -> 2026-12-28 @ 6977 km
+  await ingestInvoicesPayload(
+    db,
+    {
+      sarj_kayitlari: [
+        { tarih: '2026-09-23', saglayici: 'Trugo', fatura_no: 'INV-SEP', kwh: 40, tutar_tl: 400, tur: 'sarj' },
+        { tarih: '2026-10-15', saglayici: 'Trugo', fatura_no: 'INV-OCT', kwh: 50, tutar_tl: 500, tur: 'sarj' },
+        { tarih: '2026-12-20', saglayici: 'Trugo', fatura_no: 'INV-DEC', kwh: 45, tutar_tl: 450, tur: 'sarj' },
+      ],
+      kilometre_gecmisi: [
+        { tarih: '2026-11-15', odometer_km: 4499, kaynak: 'togg-kilometre.json' },
+        { tarih: '2026-11-29', odometer_km: 5112, kaynak: 'kullanici_bildirimi' },
+        { tarih: '2026-12-19', odometer_km: 6202, kaynak: 'togg-kilometre.json' },
+        { tarih: '2026-12-28', odometer_km: 6977, kaynak: 'kullanici_bildirimi' },
+      ],
+    },
+    nowMs
+  );
+
+  // Seed live poller odometer on 2026-12-29
+  await db
+    .prepare(
+      `INSERT INTO poller_state (
+         id, driving_state, next_poll_at_ms, lease_expires_at_ms, consecutive_failures,
+         last_odometer_km, last_vehicle_measured_at_ms, updated_at_ms
+       ) VALUES ('live', 'PARKED', 0, 0, 0, 7155.83, ?, ?)`
+    )
+    .bind(Date.parse('2026-12-29T15:00:00Z'), nowMs)
+    .run();
+
+  const d30 = await getCostOverview(db, 30, nowMs);
+  const d90 = await getCostOverview(db, 90, nowMs);
+  const dAll = await getCostOverview(db, 3650, nowMs);
+
+  assert.ok(d30.period.distanceKm > 1900 && d30.period.distanceKm < 2200, `30d distance unexpected: ${d30.period.distanceKm}`);
+  assert.ok(d90.period.distanceKm > 6200 && d90.period.distanceKm < 6700, `90d distance unexpected: ${d90.period.distanceKm}`);
+  assert.ok(Math.abs(dAll.period.distanceKm - 7155.83) < 0.5, `all distance unexpected: ${dAll.period.distanceKm}`);
+  assert.ok(d90.period.distanceKm / d30.period.distanceKm > 2.7, '90-day distance should be roughly 3x 30-day distance');
+  db.close();
+});
+
+test('supports PUT /api/v1/invoices/:id in-place edit and POST copy with unique dedupKey', async () => {
+  const db = createDb();
+  const env = makeEnv(db);
+
+  await handleFetch(
+    new Request('https://example.workers.dev/api/v1/invoices', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tarih: '2026-12-27',
+        saglayici: 'Trugo',
+        fatura_no: 'EDIT-001',
+        kwh: 30,
+        tutar_tl: 300,
+        tur: 'sarj',
+      }),
+    }),
+    env
+  );
+
+  const listBefore = (await (
+    await handleFetch(
+      new Request('https://example.workers.dev/api/v1/costs?days=all', {
+        headers: { authorization: `Bearer ${API_TOKEN}` },
+      }),
+      env
+    )
+  ).json()) as { invoices: Array<{ id: string; provider: string; totalTry: number; kwh: number }> };
+  assert.equal(listBefore.invoices.length, 1);
+  const invId = listBefore.invoices[0].id;
+
+  // Edit in place (changing provider, kwh, totalTry, invoiceNo)
+  const putRes = await handleFetch(
+    new Request(`https://example.workers.dev/api/v1/invoices/${encodeURIComponent(invId)}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        saglayici: 'ZES',
+        fatura_no: 'EDIT-001-REV',
+        kwh: 40,
+        tutar_tl: 480,
+      }),
+    }),
+    env
+  );
+  assert.equal(putRes.status, 200);
+  const putBody = (await putRes.json()) as {
+    ok: boolean;
+    invoice: { id: string; provider: string; totalTry: number; unitPriceTry: number };
+  };
+  assert.equal(putBody.invoice.id, invId);
+  assert.equal(putBody.invoice.provider, 'ZES');
+  assert.equal(putBody.invoice.totalTry, 480);
+  assert.equal(putBody.invoice.unitPriceTry, 12);
+
+  // Copy creates a distinct second row
+  const copyRes = await handleFetch(
+    new Request('https://example.workers.dev/api/v1/invoices', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        dedupKey: 'copy:test-uuid-1234',
+        tarih: '2026-12-27',
+        saglayici: 'ZES',
+        fatura_no: '',
+        kwh: 40,
+        tutar_tl: 480,
+        tur: 'sarj',
+      }),
+    }),
+    env
+  );
+  assert.equal(copyRes.status, 200);
+
+  const listAfter = (await (
+    await handleFetch(
+      new Request('https://example.workers.dev/api/v1/costs?days=all', {
+        headers: { authorization: `Bearer ${API_TOKEN}` },
+      }),
+      env
+    )
+  ).json()) as { invoices: Array<{ id: string }> };
+  assert.equal(listAfter.invoices.length, 2);
+
+  // PUT unknown id returns 404
+  const notFound = await handleFetch(
+    new Request('https://example.workers.dev/api/v1/invoices/missing_id', {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ saglayici: 'ZES', tutar_tl: 100 }),
+    }),
+    env
+  );
+  assert.equal(notFound.status, 404);
+  db.close();
+});
+

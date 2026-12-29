@@ -124,6 +124,23 @@ public final class TripEfficiencyRecord {
         return efficiencyScore != null;
     }
 
+    public enum ScoreTier { RED, AMBER, BLUE, GREEN, GRAY }
+
+    public static ScoreTier resolveScoreTier(Integer score) {
+        if (score == null) return ScoreTier.GRAY;
+        int clamped = Math.max(0, Math.min(100, score));
+        if (clamped <= 30) return ScoreTier.RED;
+        if (clamped <= 60) return ScoreTier.AMBER;
+        if (clamped <= 80) return ScoreTier.BLUE;
+        return ScoreTier.GREEN;
+    }
+
+    public static String formatScorePercent(Integer score) {
+        if (score == null) return "—";
+        int clamped = Math.max(0, Math.min(100, score));
+        return "%" + clamped;
+    }
+
     public String getScoringMethodLabelTr() {
         if ("NORMAL_CDF".equals(scoringMethod)) return "Normal Dağılım (Çan Eğrisi · CDF)";
         if ("EMPIRICAL_PERCENTILE".equals(scoringMethod)) return "Gözlenen Ampirik Yüzdelik";
@@ -327,6 +344,23 @@ public final class TripEfficiencyRecord {
         }
     }
 
+    public static final class WeeklyCurveInfo {
+        public final String weekKey;
+        public final long computedAtMs;
+        public final long nextRefreshAtMs;
+        public final int sampleCount;
+        public final boolean isBootstrap;
+
+        public WeeklyCurveInfo(String weekKey, long computedAtMs, long nextRefreshAtMs,
+                               int sampleCount, boolean isBootstrap) {
+            this.weekKey = weekKey != null ? weekKey : "";
+            this.computedAtMs = Math.max(0L, computedAtMs);
+            this.nextRefreshAtMs = Math.max(0L, nextRefreshAtMs);
+            this.sampleCount = Math.max(0, sampleCount);
+            this.isBootstrap = isBootstrap;
+        }
+    }
+
     public static final class BackendPollerStatus {
         public final String providerKind;
         public final String configSource;
@@ -340,6 +374,7 @@ public final class TripEfficiencyRecord {
         public final LatestVehicleSnapshot latestVehicle;
         public final DriveWatchInfo driveWatch;
         public final AbrpCloudInfo abrp;
+        public final WeeklyCurveInfo weeklyCurve;
 
         public BackendPollerStatus(String providerKind, String drivingState,
                                    long lastVehicleMeasuredAtMs, String modelVersion) {
@@ -360,7 +395,7 @@ public final class TripEfficiencyRecord {
                                    boolean liveSecretsConfigured, List<String> missingSecrets,
                                    String lastErrorCode, LatestVehicleSnapshot latestVehicle) {
             this(providerKind, "", "", drivingState, lastVehicleMeasuredAtMs, modelVersion,
-                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle, null, null);
+                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle, null, null, null);
         }
 
         public BackendPollerStatus(String providerKind, String configSource, String maskedVin,
@@ -368,7 +403,7 @@ public final class TripEfficiencyRecord {
                                    boolean liveSecretsConfigured, List<String> missingSecrets,
                                    String lastErrorCode, LatestVehicleSnapshot latestVehicle) {
             this(providerKind, configSource, maskedVin, drivingState, lastVehicleMeasuredAtMs, modelVersion,
-                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle, null, null);
+                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle, null, null, null);
         }
 
         public BackendPollerStatus(String providerKind, String configSource, String maskedVin,
@@ -376,6 +411,16 @@ public final class TripEfficiencyRecord {
                                    boolean liveSecretsConfigured, List<String> missingSecrets,
                                    String lastErrorCode, LatestVehicleSnapshot latestVehicle,
                                    DriveWatchInfo driveWatch, AbrpCloudInfo abrp) {
+            this(providerKind, configSource, maskedVin, drivingState, lastVehicleMeasuredAtMs, modelVersion,
+                    liveSecretsConfigured, missingSecrets, lastErrorCode, latestVehicle, driveWatch, abrp, null);
+        }
+
+        public BackendPollerStatus(String providerKind, String configSource, String maskedVin,
+                                   String drivingState, long lastVehicleMeasuredAtMs, String modelVersion,
+                                   boolean liveSecretsConfigured, List<String> missingSecrets,
+                                   String lastErrorCode, LatestVehicleSnapshot latestVehicle,
+                                   DriveWatchInfo driveWatch, AbrpCloudInfo abrp,
+                                   WeeklyCurveInfo weeklyCurve) {
             this.providerKind = providerKind != null ? providerKind : "synthetic";
             this.configSource = configSource != null ? configSource : "";
             this.maskedVin = maskedVin != null ? maskedVin : "";
@@ -390,6 +435,7 @@ public final class TripEfficiencyRecord {
             this.latestVehicle = latestVehicle;
             this.driveWatch = driveWatch;
             this.abrp = abrp;
+            this.weeklyCurve = weeklyCurve;
         }
 
         public String formatSummaryTr() {
@@ -470,6 +516,17 @@ public final class TripEfficiencyRecord {
         );
     }
 
+    public static WeeklyCurveInfo parseWeeklyCurveObject(JSONObject obj) {
+        if (obj == null) return null;
+        return new WeeklyCurveInfo(
+                optNonNullString(obj, "weekKey"),
+                optLongOrZero(obj, "computedAtMs"),
+                optLongOrZero(obj, "nextRefreshAtMs"),
+                obj.optInt("sampleCount", 0),
+                obj.optBoolean("isBootstrap", false)
+        );
+    }
+
     public static BackendPollerStatus parseStatusObject(JSONObject st) {
         if (st == null) {
             return new BackendPollerStatus("synthetic", "UNKNOWN", 0L, "");
@@ -485,6 +542,7 @@ public final class TripEfficiencyRecord {
         LatestVehicleSnapshot latest = parseLatestVehicleSnapshot(st.optJSONObject("latestVehicle"));
         DriveWatchInfo driveWatch = parseDriveWatchObject(st.optJSONObject("driveWatch"));
         AbrpCloudInfo abrp = parseAbrpObject(st.optJSONObject("abrp"));
+        WeeklyCurveInfo weeklyCurve = parseWeeklyCurveObject(st.optJSONObject("weeklyCurve"));
         return new BackendPollerStatus(
                 st.optString("providerKind", "synthetic"),
                 optNonNullString(st, "configSource"),
@@ -497,7 +555,8 @@ public final class TripEfficiencyRecord {
                 optNonNullString(st, "lastErrorCode"),
                 latest,
                 driveWatch,
-                abrp);
+                abrp,
+                weeklyCurve);
     }
 
     public static TripListPayload parseTripsPayload(String jsonBody) throws JSONException {

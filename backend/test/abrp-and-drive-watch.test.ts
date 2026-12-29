@@ -27,6 +27,7 @@ const MIGRATION_PATHS = [
   join(__dirname, '..', 'migrations', '0005_live_trip_tracking.sql'),
   join(__dirname, '..', 'migrations', '0006_cloud_abrp_and_drive_watch.sql'),
   join(__dirname, '..', 'migrations', '0007_charging_costs.sql'),
+  join(__dirname, '..', 'migrations', '0008_weekly_efficiency_curve.sql'),
 ];
 
 const API_TOKEN = 'test-api-token-123456';

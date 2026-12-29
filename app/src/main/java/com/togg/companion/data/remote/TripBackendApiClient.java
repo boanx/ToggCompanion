@@ -345,6 +345,33 @@ public final class TripBackendApiClient {
         }, "togg-invoice-upload").start();
     }
 
+    public void updateInvoice(String invoiceId, String rawJson, SimpleActionCallback callback) {
+        if (callback == null) return;
+        new Thread(() -> {
+            try {
+                if (invoiceId == null || invoiceId.trim().isEmpty()) {
+                    throw new IllegalArgumentException("Geçersiz fatura kimliği.");
+                }
+                String trimmed = rawJson == null ? "" : rawJson.trim();
+                if (trimmed.isEmpty()) {
+                    throw new IllegalArgumentException("Fatura verisi boş.");
+                }
+                new JSONObject(trimmed);
+                String baseUrl = resolveBaseUrl();
+                String token = requireApiToken(storage.getTripBackendToken());
+                String encoded = URLEncoder.encode(invoiceId.trim(), StandardCharsets.UTF_8.name());
+                executeConfigRequest(baseUrl + "/api/v1/invoices/" + encoded, "PUT", token, trimmed);
+                callback.onSuccess();
+            } catch (org.json.JSONException invalid) {
+                callback.onError("Fatura verisi geçerli JSON değil.");
+            } catch (IllegalArgumentException | ApiException err) {
+                callback.onError(err.getMessage());
+            } catch (Exception err) {
+                callback.onError("Fatura güncellenemedi. Bağlantıyı kontrol edin.");
+            }
+        }, "togg-invoice-update").start();
+    }
+
     public void deleteInvoice(String invoiceId, SimpleActionCallback callback) {
         if (callback == null) return;
         new Thread(() -> {

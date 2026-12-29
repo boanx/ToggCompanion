@@ -555,6 +555,7 @@ public final class TripHistoryActivity extends Activity {
     }
 
     private View buildTripCard(final TripEfficiencyRecord t) {
+        boolean scored = t.hasScore();
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundResource(R.drawable.card_bg);
@@ -565,6 +566,9 @@ public final class TripHistoryActivity extends Activity {
         card.setLayoutParams(lp);
         card.setClickable(true);
         card.setFocusable(true);
+        if (!scored) {
+            card.setAlpha(0.52f);
+        }
         card.setOnClickListener(v -> showTripDetailDialog(t));
 
         LinearLayout header = new LinearLayout(this);
@@ -573,33 +577,30 @@ public final class TripHistoryActivity extends Activity {
 
         TextView dateTv = new TextView(this);
         dateTv.setText(t.formatEndedDateTr());
-        dateTv.setTextColor(getColor(R.color.text_primary));
+        dateTv.setTextColor(getColor(scored ? R.color.text_primary : R.color.text_muted));
         dateTv.setTextSize(14f);
         dateTv.setTypeface(null, Typeface.BOLD);
         header.addView(dateTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView scoreBadge = new TextView(this);
-        scoreBadge.setBackgroundResource(R.drawable.badge_pill);
         scoreBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
         scoreBadge.setTypeface(null, Typeface.BOLD);
-        if (t.hasScore()) {
-            int sc = t.efficiencyScore;
-            scoreBadge.setText(sc + " puan");
-            scoreBadge.setTextSize(12f);
-            int color = sc >= 58 ? R.color.status_green : sc >= 43 ? R.color.accent_togg : R.color.status_amber;
-            scoreBadge.setTextColor(getColor(color));
+        TripEfficiencyRecord.ScoreTier tier = TripEfficiencyRecord.resolveScoreTier(t.efficiencyScore);
+        if (scored) {
+            scoreBadge.setText(TripEfficiencyRecord.formatScorePercent(t.efficiencyScore));
+            scoreBadge.setTextSize(12.5f);
         } else {
             scoreBadge.setText(t.dataStatusLabel);
             scoreBadge.setTextSize(11f);
-            scoreBadge.setTextColor(getColor(R.color.text_muted));
         }
+        DriveCloudSectionsController.applyScoreBadgeStyle(this, scoreBadge, tier);
         header.addView(scoreBadge);
         card.addView(header);
 
         TextView metricsTv = new TextView(this);
         metricsTv.setText(String.format(TR, "%.1f km · %s · %.1f kWh/100 km",
                 t.distanceKm, t.formatDurationTr(), t.actualConsumptionKwhPer100Km));
-        metricsTv.setTextColor(getColor(R.color.accent_togg));
+        metricsTv.setTextColor(getColor(scored ? R.color.accent_togg : R.color.text_muted));
         metricsTv.setTextSize(13f);
         metricsTv.setPadding(0, dp(6), 0, dp(2));
         card.addView(metricsTv);
@@ -614,64 +615,7 @@ public final class TripHistoryActivity extends Activity {
     }
 
     private void showTripDetailDialog(TripEfficiencyRecord t) {
-        if (isFinishing() || isDestroyed()) return;
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(getColor(R.color.card_bg));
-        box.setPadding(dp(20), dp(18), dp(20), dp(16));
-        scroll.addView(box);
-
-        if (t.hasScore()) {
-            LinearLayout scoreHero = new LinearLayout(this);
-            scoreHero.setOrientation(LinearLayout.VERTICAL);
-            scoreHero.setGravity(Gravity.CENTER);
-            scoreHero.setBackgroundResource(R.drawable.tile_bg);
-            scoreHero.setPadding(dp(14), dp(14), dp(14), dp(14));
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            sLp.bottomMargin = dp(10);
-            scoreHero.setLayoutParams(sLp);
-
-            int sc = t.efficiencyScore;
-            int color = sc >= 58 ? R.color.status_green : sc >= 43 ? R.color.accent_togg : R.color.status_amber;
-            TextView scoreNum = new TextView(this);
-            scoreNum.setText(sc + " / 100");
-            scoreNum.setTextColor(getColor(color));
-            scoreNum.setTextSize(30f);
-            scoreNum.setTypeface(null, Typeface.BOLD);
-            scoreHero.addView(scoreNum);
-
-            TextView scoreCap = new TextView(this);
-            scoreCap.setText("Verimlilik Puanı");
-            scoreCap.setTextColor(getColor(R.color.text_muted));
-            scoreCap.setTextSize(12f);
-            scoreHero.addView(scoreCap);
-            box.addView(scoreHero);
-        }
-
-        String speedText = Double.isFinite(t.avgSpeedKmh)
-                ? String.format(TR, " · Ort. %.0f km/s", t.avgSpeedKmh) : "";
-        String expectedText = Double.isFinite(t.expectedConsumptionKwhPer100Km)
-                ? String.format(TR, " (Beklenen %.1f)", t.expectedConsumptionKwhPer100Km) : "";
-
-        addDetailRow(box, "Tarih", t.formatEndedDateTr());
-        addDetailRow(box, "Mesafe ve Süre",
-                String.format(TR, "%.1f km · %s%s", t.distanceKm, t.formatDurationTr(), speedText));
-        addDetailRow(box, "Tüketim",
-                String.format(TR, "%.1f kWh/100 km%s", t.actualConsumptionKwhPer100Km, expectedText));
-        addDetailRow(box, "Sıcaklık",
-                t.formatTemperatureSummaryTr() + "\n" + t.formatCabinSummaryTr());
-        if (t.hvacSummary != null && !t.hvacSummary.trim().isEmpty()) {
-            addDetailRow(box, "İklimlendirme", t.hvacSummary);
-        }
-
-        new AlertDialog.Builder(this)
-                .setTitle("Yolculuk Özeti")
-                .setView(scroll)
-                .setPositiveButton("Kapat", null)
-                .show();
+        DriveCloudSectionsController.showTripDetailDialog(this, t, latestStatus);
     }
 
     private void addDetailRow(LinearLayout parent, String label, String value) {

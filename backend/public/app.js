@@ -47,6 +47,7 @@ let selectedTripId = null;
 let currentWatchActive = false;
 let activeView = 'trips';
 let costDaysParam = '30';
+let editingInvoiceId = null;
 
 function fmtNum(val, digits = 1) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
@@ -107,6 +108,32 @@ async function apiGet(path) {
 async function apiPost(path, body) {
   const res = await fetch(path, {
     method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json; charset=utf-8',
+      authorization: `Bearer ${activeToken}`,
+    },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (res.status === 401) {
+    clearSession('Oturum reddedildi: API erişim anahtarını kontrol edin.');
+    throw new Error('UNAUTHORIZED');
+  }
+  if (!res.ok) {
+    throw new Error((payload && payload.error) || `Sunucu hatası (HTTP ${res.status})`);
+  }
+  return payload;
+}
+
+async function apiPut(path, body) {
+  const res = await fetch(path, {
+    method: 'PUT',
     headers: {
       accept: 'application/json',
       'content-type': 'application/json; charset=utf-8',
@@ -338,10 +365,11 @@ function renderVehicleStrip(st) {
 }
 
 function scoreCssClass(score) {
-  if (score === null || score === undefined) return 'score-muted';
-  if (score >= 58) return 'score-good';
-  if (score >= 43) return 'score-neutral';
-  return 'score-warn';
+  if (score === null || score === undefined) return 'score-gray';
+  if (score <= 30) return 'score-red';
+  if (score <= 60) return 'score-amber';
+  if (score <= 80) return 'score-blue';
+  return 'score-green';
 }
 
 function statusPillClass(trip) {
@@ -360,7 +388,8 @@ function renderTripList() {
   for (const t of cachedTrips) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `trip-row${t.id === selectedTripId ? ' active' : ''}`;
+    const uncalc = t.efficiencyScore === null || t.efficiencyScore === undefined;
+    btn.className = `trip-row${t.id === selectedTripId ? ' active' : ''}${uncalc ? ' uncalculated' : ''}`;
     btn.setAttribute('role', 'option');
     btn.setAttribute('aria-selected', t.id === selectedTripId ? 'true' : 'false');
 
@@ -386,7 +415,7 @@ function renderTripList() {
 
     const badge = document.createElement('div');
     badge.className = `trip-score-badge ${scoreCssClass(t.efficiencyScore)}`;
-    badge.textContent = t.efficiencyScore !== null ? String(t.efficiencyScore) : '—';
+    badge.textContent = !uncalc ? `%${t.efficiencyScore}` : '—';
 
     btn.append(left, badge);
     btn.addEventListener('click', () => selectTrip(t.id));
@@ -412,7 +441,7 @@ async function selectTrip(tripId) {
     `Araç ölçüm bitişi · Kayıt alımı: ${fmtDateTr(t.recordedAtMs)}${sectorPart}${betweenPart}`;
 
   const scoreEl = document.getElementById('detail-score');
-  scoreEl.textContent = t.efficiencyScore !== null ? `${t.efficiencyScore} / 100` : '—';
+  scoreEl.textContent = t.efficiencyScore !== null ? `%${t.efficiencyScore}` : '—';
 
   const statusPill = document.getElementById('detail-status-pill');
   statusPill.className = statusPillClass(t);
@@ -433,7 +462,7 @@ async function selectTrip(tripId) {
     const sign = diff > 0 ? '+' : '';
     const verdict =
       Math.abs(diff) < 0.05
-        ? 'Tam beklenen düzeyde (50 puan)'
+        ? 'Tam beklenen düzeyde (%50)'
         : diff < 0
           ? 'Beklenenden daha verimli'
           : 'Beklenenden yüksek tüketim';
@@ -630,7 +659,7 @@ function buildBellCurveSvg(tripGain, sigma, score) {
     'font-size': '11',
     'text-anchor': 'middle',
   });
-  centerLbl.textContent = 'Beklenen (50 Puan)';
+  centerLbl.textContent = 'Beklenen (%50)';
   svg.appendChild(centerLbl);
 
   const leftLbl = createSvgEl('text', {
@@ -685,7 +714,7 @@ function buildBellCurveSvg(tripGain, sigma, score) {
     'font-weight': '700',
     'text-anchor': 'middle',
   });
-  pinLbl.textContent = `Seçili Yolculuk (${score} Puan)`;
+  pinLbl.textContent = `Seçili Yolculuk (%${score})`;
   svg.appendChild(pinLbl);
 
   return svg;
@@ -772,7 +801,7 @@ function buildEmpiricalDistributionSvg(tripGain, historicalGains, score) {
     'font-size': '11',
     'text-anchor': 'middle',
   });
-  centerLbl.textContent = 'Beklenen (50 Puan)';
+  centerLbl.textContent = 'Beklenen (%50)';
   svg.appendChild(centerLbl);
 
   // Selected trip marker line
@@ -804,7 +833,7 @@ function buildEmpiricalDistributionSvg(tripGain, historicalGains, score) {
     'font-weight': '700',
     'text-anchor': 'middle',
   });
-  pinLbl.textContent = `Seçili Yolculuk (${score} Puan)`;
+  pinLbl.textContent = `Seçili Yolculuk (%${score})`;
   svg.appendChild(pinLbl);
 
   return svg;
@@ -818,9 +847,51 @@ function showCostFeedback(msg, isError = false) {
 }
 
 function hideCostDrawers() {
+  editingInvoiceId = null;
   if (costImportBox) costImportBox.classList.add('hidden');
-  if (costAddForm) costAddForm.classList.add('hidden');
+  if (costAddForm) {
+    costAddForm.classList.add('hidden');
+    const heading = costAddForm.querySelector('h3');
+    if (heading) heading.textContent = 'Yeni Fatura / Şarj Kaydı Ekle';
+  }
   if (costSettingsForm) costSettingsForm.classList.add('hidden');
+}
+
+function openInvoiceForm(inv, mode) {
+  hideCostDrawers();
+  editingInvoiceId = mode === 'edit' && inv ? inv.id : null;
+  const heading = costAddForm ? costAddForm.querySelector('h3') : null;
+  if (heading) {
+    heading.textContent =
+      mode === 'edit'
+        ? 'Fatura Kaydını Düzenle'
+        : mode === 'copy'
+          ? 'Fatura Kaydını Kopyala'
+          : 'Yeni Fatura / Şarj Kaydı Ekle';
+  }
+  const dateEl = document.getElementById('inv-date');
+  const provEl = document.getElementById('inv-provider');
+  const typeEl = document.getElementById('inv-type');
+  const noEl = document.getElementById('inv-no');
+  const kwhEl = document.getElementById('inv-kwh');
+  const tryEl = document.getElementById('inv-try');
+  const noteEl = document.getElementById('inv-note');
+  if (inv) {
+    if (dateEl) dateEl.value = inv.chargedDate || new Date().toISOString().slice(0, 10);
+    if (provEl) provEl.value = inv.provider || '';
+    if (typeEl) typeEl.value = inv.entryType || 'sarj';
+    if (noEl) noEl.value = mode === 'copy' ? '' : (inv.invoiceNo || '');
+    if (kwhEl) kwhEl.value = String(inv.kwh ?? 0);
+    if (tryEl) tryEl.value = String(inv.totalTry ?? 0);
+    if (noteEl) noteEl.value = inv.sourceNote || (mode === 'copy' ? 'Kopya kayıt' : '');
+  } else {
+    if (costAddForm) costAddForm.reset();
+    if (dateEl && !dateEl.value) dateEl.value = new Date().toISOString().slice(0, 10);
+  }
+  if (costAddForm) {
+    costAddForm.dataset.copyMode = mode === 'copy' ? '1' : '0';
+    costAddForm.classList.remove('hidden');
+  }
 }
 
 function switchView(view) {
@@ -1151,12 +1222,11 @@ if (btnCostImport) {
 }
 if (btnCostAdd) {
   btnCostAdd.addEventListener('click', () => {
-    const wasHidden = costAddForm.classList.contains('hidden');
-    hideCostDrawers();
+    const wasHidden = costAddForm.classList.contains('hidden') || editingInvoiceId !== null || costAddForm.dataset.copyMode === '1';
     if (wasHidden) {
-      const dateInput = document.getElementById('inv-date');
-      if (dateInput && !dateInput.value) dateInput.value = new Date().toISOString().slice(0, 10);
-      costAddForm.classList.remove('hidden');
+      openInvoiceForm(null, 'add');
+    } else {
+      hideCostDrawers();
     }
   });
 }
@@ -1216,6 +1286,7 @@ if (btnSubmitImport) {
 if (costAddForm) {
   costAddForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    const isCopy = costAddForm.dataset.copyMode === '1';
     const body = {
       tarih: document.getElementById('inv-date').value,
       saglayici: document.getElementById('inv-provider').value.trim(),
@@ -1225,10 +1296,22 @@ if (costAddForm) {
       tutar_tl: Number(document.getElementById('inv-try').value),
       kaynak: document.getElementById('inv-note').value.trim() || 'Web paneli',
     };
+    if (isCopy && !editingInvoiceId) {
+      const randId = typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      body.dedupKey = `copy:${randId}`;
+    }
     try {
-      await apiPost('/api/v1/invoices', body);
-      showCostFeedback('Fatura kaydı eklendi.');
+      if (editingInvoiceId) {
+        await apiPut(`/api/v1/invoices/${encodeURIComponent(editingInvoiceId)}`, body);
+        showCostFeedback('Fatura kaydı güncellendi.');
+      } else {
+        await apiPost('/api/v1/invoices', body);
+        showCostFeedback(isCopy ? 'Fatura kaydı kopyalandı.' : 'Fatura kaydı eklendi.');
+      }
       costAddForm.reset();
+      costAddForm.dataset.copyMode = '0';
       hideCostDrawers();
       await loadCosts();
     } catch (err) {

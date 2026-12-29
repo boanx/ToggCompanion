@@ -26,10 +26,13 @@ public class HomeCardLayoutTest {
         assertEquals(flatten(HomeCardLayout.rows(order, HomeCardLayout.DEFAULT_ORDER, 1)), flatten(HomeCardLayout.rows(order, HomeCardLayout.DEFAULT_ORDER, 2)));
     }
     @Test public void defaultLayoutPacksHeroCardsAndBalancedGridRows() {
+        assertFalse(HomeCardLayout.fullWidth("battery"));
+        assertFalse(HomeCardLayout.fullWidth("tires"));
+        assertFalse(HomeCardLayout.fullWidth("location"));
+        assertFalse(HomeCardLayout.fullWidth("abrp"));
         List<List<String>> rows = HomeCardLayout.rows(HomeCardLayout.DEFAULT_ORDER, HomeCardLayout.DEFAULT_VISIBLE, 2);
         assertEquals(Arrays.asList(
-                Collections.singletonList("battery"),
-                Collections.singletonList("tires"),
+                Arrays.asList("battery", "tires"),
                 Arrays.asList("odometer", "drive"),
                 Arrays.asList("climate", "12v")
         ), rows);
@@ -40,12 +43,9 @@ public class HomeCardLayoutTest {
                 "abrp,tires,location,drive,battery,odometer",
                 2);
         assertEquals(Arrays.asList(
-                Collections.singletonList("abrp"),
-                Collections.singletonList("tires"),
-                Collections.singletonList("location"),
-                Collections.singletonList("drive"),
-                Collections.singletonList("battery"),
-                Collections.singletonList("odometer")
+                Arrays.asList("abrp", "tires"),
+                Arrays.asList("location", "drive"),
+                Arrays.asList("battery", "odometer")
         ), rows);
     }
 }

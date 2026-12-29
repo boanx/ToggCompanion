@@ -173,11 +173,108 @@ function extractRawFeatureVector(trip: ModelTripFeatures, config: FeatureConfig)
   return vec;
 }
 
-interface FittedRidgeModel {
+export interface FeatureConfig {
+  useBearing: boolean;
+  useFanSpeed: boolean;
+  useCabinWarmup: boolean;
+}
+
+export interface FittedRidgeModel {
   config: FeatureConfig;
   means: number[];
   stds: number[];
   weights: number[]; // length = 1 + numFeatures (index 0 is intercept)
+  trainingTripCount: number;
+}
+
+export interface WeeklyFittedModelsSnapshot {
+  modelVersion: string;
+  baseTripCount: number;
+  variants: Record<string, FittedRidgeModel>;
+}
+
+function configKey(config: FeatureConfig): string {
+  return `${config.useBearing ? 1 : 0}${config.useFanSpeed ? 1 : 0}${config.useCabinWarmup ? 1 : 0}`;
+}
+
+/**
+ * Fits all viable feature-subset Ridge regression models against a frozen weekly training set
+ * (Monday 06:00 Europe/Istanbul).
+ */
+export function fitWeeklyConsumptionModels(
+  trainingTrips: ModelTripFeatures[]
+): WeeklyFittedModelsSnapshot | null {
+  if (trainingTrips.length < MIN_CALIBRATION_TRIPS) {
+    return null;
+  }
+  const variants: Record<string, FittedRidgeModel> = {};
+  for (const useBearing of [false, true]) {
+    for (const useFanSpeed of [false, true]) {
+      for (const useCabinWarmup of [false, true]) {
+        const config: FeatureConfig = { useBearing, useFanSpeed, useCabinWarmup };
+        const subset = filterCompatibleTrainingTrips(trainingTrips, config);
+        if (subset.length < MIN_CALIBRATION_TRIPS) continue;
+        const fitted = fitStandardizedRidgeModel(subset, config);
+        variants[configKey(config)] = fitted;
+      }
+    }
+  }
+  if (!variants['000']) {
+    return null;
+  }
+  return {
+    modelVersion: CONSUMPTION_MODEL_VERSION,
+    baseTripCount: trainingTrips.length,
+    variants,
+  };
+}
+
+/**
+ * Predicts expected consumption using a frozen weekly model snapshot.
+ */
+export function predictWithWeeklyModels(
+  target: ModelTripFeatures,
+  snapshot: WeeklyFittedModelsSnapshot
+): ConsumptionPrediction | null {
+  if (!snapshot || !snapshot.variants) return null;
+  const targetCanBearing = target.routeBearingDeg !== null;
+  const targetCanFan = target.hasFanSpeedCoverage && target.fanSpeedTimeWeighted !== null;
+  const targetCanCabin = target.warmupCooldownDeltaC !== null;
+
+  const candidates: FeatureConfig[] = [
+    { useBearing: targetCanBearing, useFanSpeed: targetCanFan, useCabinWarmup: targetCanCabin },
+    { useBearing: targetCanBearing, useFanSpeed: targetCanFan, useCabinWarmup: false },
+    { useBearing: targetCanBearing, useFanSpeed: false, useCabinWarmup: targetCanCabin },
+    { useBearing: false, useFanSpeed: targetCanFan, useCabinWarmup: targetCanCabin },
+    { useBearing: targetCanBearing, useFanSpeed: false, useCabinWarmup: false },
+    { useBearing: false, useFanSpeed: targetCanFan, useCabinWarmup: false },
+    { useBearing: false, useFanSpeed: false, useCabinWarmup: targetCanCabin },
+    { useBearing: false, useFanSpeed: false, useCabinWarmup: false },
+  ];
+
+  let chosen: FittedRidgeModel | null = null;
+  for (const cfg of candidates) {
+    const model = snapshot.variants[configKey(cfg)];
+    if (model) {
+      chosen = model;
+      break;
+    }
+  }
+  if (!chosen) return null;
+
+  const rawPred = predictWithFittedModel(target, chosen);
+  const expected = Number(Math.max(8.0, Math.min(42.0, rawPred)).toFixed(2));
+  const residual = Number((target.actualConsumptionKwhPer100Km - expected).toFixed(3));
+
+  return {
+    expectedConsumptionKwhPer100Km: expected,
+    residualKwhPer100Km: residual,
+    modelVersion: snapshot.modelVersion || CONSUMPTION_MODEL_VERSION,
+    calibrationTripCount: chosen.trainingTripCount || snapshot.baseTripCount,
+    usedRouteDirection: chosen.config.useBearing,
+    usedFanSpeed: chosen.config.useFanSpeed,
+    usedCabinWarmup: chosen.config.useCabinWarmup,
+  };
 }
 
 function fitStandardizedRidgeModel(
@@ -238,7 +335,7 @@ function fitStandardizedRidgeModel(
   }
 
   const weights = solveLinearSystem(a, b);
-  return { config, means, stds, weights };
+  return { config, means, stds, weights, trainingTripCount: n };
 }
 
 function predictWithFittedModel(target: ModelTripFeatures, model: FittedRidgeModel): number {

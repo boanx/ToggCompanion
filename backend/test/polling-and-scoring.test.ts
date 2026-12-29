@@ -6,6 +6,8 @@ import { LocalSqliteD1Database } from '../src/db/sqlite-d1-adapter.ts';
 import {
   DRIVING_POLL_INTERVAL_MS,
   PARKED_POLL_INTERVAL_MS,
+  ensureWeeklyEfficiencyCurve,
+  getMostRecentMonday0600IstanbulMs,
   listStoredTrips,
   runScheduledPollTick,
 } from '../src/polling/polling-engine.ts';
@@ -37,6 +39,7 @@ const migrationPaths = [
   join(__dirname, '..', 'migrations', '0005_live_trip_tracking.sql'),
   join(__dirname, '..', 'migrations', '0006_cloud_abrp_and_drive_watch.sql'),
   join(__dirname, '..', 'migrations', '0007_charging_costs.sql'),
+  join(__dirname, '..', 'migrations', '0008_weekly_efficiency_curve.sql'),
 ];
 
 function createMigratedDb(): LocalSqliteD1Database {
@@ -548,4 +551,80 @@ describe('Trip History & Efficiency — HVAC Time-Weighting, Consumption Model &
 
     db.close();
   });
+
+  it('11. calculates and freezes the efficiency curve every Monday at 06:00 Europe/Istanbul (03:00 UTC)', async () => {
+    // 2026-12-28 is a Monday. 06:00+03:00 == 03:00:00Z.
+    const sunNight = Date.parse('2026-12-27T22:00:00Z'); // Mon 01:00 Istanbul (before 06:00)
+    const mon0559 = Date.parse('2026-12-28T02:59:59Z');  // Mon 05:59:59 Istanbul
+    const mon0600 = Date.parse('2026-12-28T03:00:00Z');  // Mon 06:00:00 Istanbul
+    const tueNoon = Date.parse('2026-12-29T09:00:00Z');  // Tue 12:00 Istanbul
+    const nextMon0600 = Date.parse('2027-01-04T03:00:00Z');
+
+    assert.equal(getMostRecentMonday0600IstanbulMs(sunNight).weekKey, '2026-12-21T06:00+03:00');
+    assert.equal(getMostRecentMonday0600IstanbulMs(mon0559).weekKey, '2026-12-21T06:00+03:00');
+    assert.equal(getMostRecentMonday0600IstanbulMs(mon0600).weekKey, '2026-12-28T06:00+03:00');
+    assert.equal(getMostRecentMonday0600IstanbulMs(tueNoon).weekKey, '2026-12-28T06:00+03:00');
+    assert.equal(getMostRecentMonday0600IstanbulMs(mon0600).nextRefreshMs, nextMon0600);
+
+    const db = createMigratedDb();
+    // Seed 12 valid trips before Monday 2026-12-28 06:00 Istanbul
+    for (let i = 0; i < 12; i++) {
+      await db
+        .prepare(
+          `INSERT INTO trips (
+             id, source_key, dedup_key, ended_measured_at_ms, recorded_at_ms,
+             duration_minutes, distance_km, actual_consumption_kwh_per_100km,
+             outside_temp_mean_c, cabin_temp_end_c, heating_degree_minutes, cooling_degree_minutes,
+             hvac_active_ratio, hvac_auto_ratio, hvac_summary, hvac_segments_json,
+             observation_count, observation_coverage_ratio, hvac_coverage_ratio,
+             data_status_label, model_version
+           ) VALUES (?, 'src', ?, ?, ?, ?, ?, ?, 10, 21, 150, 0, 1, 1, 'Auto', '[]', 20, 1, 1, 'OK', 'v1')`
+        )
+        .bind(
+          `wk-t-${i}`,
+          `wk-dk-${i}`,
+          mon0559 - (12 - i) * 3600_000,
+          mon0559,
+          20 + i,
+          15 + i * 2,
+          19 + (i % 4) * 1.4
+        )
+        .run();
+    }
+
+    const snap1 = await ensureWeeklyEfficiencyCurve(db, 'src', mon0600);
+    assert.ok(snap1);
+    assert.equal(snap1.weekKey, '2026-12-28T06:00+03:00');
+    assert.equal(snap1.isBootstrap, false);
+    assert.equal(snap1.sampleCount, 12);
+
+    // Insert a new trip mid-week; curve must stay frozen at 12 samples until next Monday 06:00!
+    await db
+      .prepare(
+        `INSERT INTO trips (
+           id, source_key, dedup_key, ended_measured_at_ms, recorded_at_ms,
+           duration_minutes, distance_km, actual_consumption_kwh_per_100km,
+           outside_temp_mean_c, cabin_temp_end_c, heating_degree_minutes, cooling_degree_minutes,
+           hvac_active_ratio, hvac_auto_ratio, hvac_summary, hvac_segments_json,
+           observation_count, observation_coverage_ratio, hvac_coverage_ratio,
+           data_status_label, model_version
+         ) VALUES ('wk-t-mid', 'src', 'wk-dk-mid', ?, ?, 30, 25, 22, 10, 21, 150, 0, 1, 1, 'Auto', '[]', 20, 1, 1, 'OK', 'v1')`
+      )
+      .bind(tueNoon, tueNoon)
+      .run();
+
+    const snapMid = await ensureWeeklyEfficiencyCurve(db, 'src', tueNoon + 60_000);
+    assert.ok(snapMid);
+    assert.equal(snapMid.weekKey, '2026-12-28T06:00+03:00');
+    assert.equal(snapMid.sampleCount, 12, 'Mid-week call must keep Monday snapshot frozen');
+
+    // On next Monday 06:00 Istanbul, snapshot refreshes to include the mid-week trip (13 samples)!
+    const snapNext = await ensureWeeklyEfficiencyCurve(db, 'src', nextMon0600);
+    assert.ok(snapNext);
+    assert.equal(snapNext.weekKey, '2027-01-04T06:00+03:00');
+    assert.equal(snapNext.sampleCount, 13);
+
+    db.close();
+  });
 });
+

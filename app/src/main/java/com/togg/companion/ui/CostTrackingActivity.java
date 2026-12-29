@@ -374,8 +374,13 @@ public final class CostTrackingActivity extends Activity {
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(0, dp(8), 0, dp(8));
                 row.setClickable(true);
+                row.setLongClickable(true);
                 row.setFocusable(true);
-                row.setOnClickListener(v -> confirmDeleteInvoice(inv));
+                row.setOnLongClickListener(v -> {
+                    DriveCloudSectionsController.showInvoiceContextMenu(
+                            CostTrackingActivity.this, client, inv, this::refreshCosts);
+                    return true;
+                });
 
                 LinearLayout leftCol = new LinearLayout(this);
                 leftCol.setOrientation(LinearLayout.VERTICAL);
@@ -392,7 +397,7 @@ public final class CostTrackingActivity extends Activity {
                 row.addView(rightTv);
                 invCard.addView(row);
             }
-            TextView hint = makeText("Bir faturayı silmek için satıra dokunun.", R.color.text_muted, 11f, false);
+            TextView hint = makeText("Düzenle, kopyala veya silmek için fatura satırına basılı tutun.", R.color.text_muted, 11f, false);
             hint.setPadding(0, dp(6), 0, 0);
             invCard.addView(hint);
         }

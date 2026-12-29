@@ -17,6 +17,7 @@ import {
   computeDriveWatchStatus,
   getCalibrationDistributionForTrip,
   getStoredTripById,
+  getWeeklyCurveStatus,
   listStoredTrips,
   runScheduledPollTick,
   setDriveWatchMode,
@@ -27,6 +28,7 @@ import {
   getCostOverview,
   ingestInvoicesPayload,
   saveCostSettings,
+  updateInvoiceById,
 } from './costs/cost-tracker.ts';
 
 const MAX_CONFIG_BODY_BYTES = 16_384;
@@ -226,9 +228,9 @@ export async function handleFetch(
         );
       }
     } else if (isInvoiceItemPath) {
-      if (request.method !== 'DELETE') {
+      if (request.method !== 'DELETE' && request.method !== 'PUT') {
         return jsonResponse(
-          { error: 'Bu uç nokta yalnızca DELETE isteklerini kabul eder.' },
+          { error: 'Bu uç nokta yalnızca PUT ve DELETE isteklerini kabul eder.' },
           405
         );
       }
@@ -499,6 +501,15 @@ export async function handleFetch(
       const latestVehicle = poller ? parseLatestSnapshot(poller.latest_snapshot_json) : null;
       const driveWatch = computeDriveWatchStatus(poller, latestVehicle, nowMs);
       const abrp = await inspectAbrpStatus(env.DB, env);
+      const pollerSourceKey =
+        poller && typeof poller.id === 'string'
+          ? poller.id
+          : trips.length > 0
+            ? trips[0].sourceKey
+            : null;
+      const weeklyCurve = await getWeeklyCurveStatus(env.DB, pollerSourceKey, nowMs).catch(
+        () => null
+      );
 
       return jsonResponse({
         trips,
@@ -524,6 +535,7 @@ export async function handleFetch(
           latestVehicle,
           driveWatch,
           abrp,
+          weeklyCurve,
         },
       });
     }
@@ -570,6 +582,11 @@ export async function handleFetch(
       const liveConfig = await inspectLiveConfig(env.DB, env);
       const driveWatch = computeDriveWatchStatus(poller, latestVehicle, nowMs);
       const abrp = await inspectAbrpStatus(env.DB, env);
+      const weeklyCurve = await getWeeklyCurveStatus(
+        env.DB,
+        poller && typeof poller.id === 'string' ? poller.id : null,
+        nowMs
+      ).catch(() => null);
       return jsonResponse({
         providerKind,
         configSource: providerKind === 'live' ? liveConfig.configSource : 'synthetic',
@@ -582,6 +599,7 @@ export async function handleFetch(
         modelVersion: CONSUMPTION_MODEL_VERSION,
         driveWatch,
         abrp,
+        weeklyCurve,
       });
     }
 
@@ -615,6 +633,29 @@ export async function handleFetch(
           );
         }
         return jsonResponse({ error: 'Faturalar kaydedilirken hata oluştu.' }, 500);
+      }
+    }
+
+    if (isInvoiceItemPath && request.method === 'PUT') {
+      const invoiceId = decodeURIComponent(url.pathname.slice('/api/v1/invoices/'.length)).trim();
+      if (!invoiceId) {
+        return jsonResponse({ error: 'Fatura kimliği eksik.' }, 400);
+      }
+      try {
+        const body = await readBoundedRequestJson(request, MAX_INVOICE_BODY_BYTES);
+        const updated = await updateInvoiceById(env.DB, invoiceId, body, Date.now());
+        if (!updated) {
+          return jsonResponse({ error: 'Fatura kaydı bulunamadı.' }, 404);
+        }
+        return jsonResponse({ ok: true, invoice: updated });
+      } catch (err) {
+        if (err instanceof ToggCloudHttpError) {
+          return jsonResponse(
+            { error: err.message, code: err.code },
+            mapConfigErrorStatus(err)
+          );
+        }
+        return jsonResponse({ error: 'Fatura güncellenirken hata oluştu.' }, 500);
       }
     }
 

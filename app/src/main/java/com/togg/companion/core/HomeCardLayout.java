@@ -18,7 +18,7 @@ public final class HomeCardLayout {
         for (String key : KEYS) if (!previous.contains(key)) visible.add(key);
         return String.join(",", visible);
     }
-    public static boolean fullWidth(String key) { return "battery".equals(key) || "tires".equals(key) || "location".equals(key) || "abrp".equals(key); }
+    public static boolean fullWidth(String key) { return false; }
     public static List<List<String>> rows(String savedOrder, String savedVisible, int columns) {
         int width = Math.max(1, columns); Set<String> visible = known(savedVisible);
         List<List<String>> result = new ArrayList<>(); List<String> pending = new ArrayList<>();

@@ -35,7 +35,8 @@ public class SmartAccessSessionTest {
     @Test public void cachedSamKeyUsesFirstPackWaitingAndVerifiesPinnedKey() throws Exception {
         Fixture fixture = new Fixture(true);
         fixture.certificateAccepted();
-        assertEquals(0, fixture.events.frames.size());
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
         fixture.data(0x21, fixture.samPublicKey);
         assertRequest(fixture.events.onlyFrame(), 0x10, 2, 65, 0);
         fixture.events.clearFrames();
@@ -56,7 +57,8 @@ public class SmartAccessSessionTest {
         // When SAM skips 0x21 and sends 0x27 directly with a pinned key, handshake still succeeds.
         Fixture skippedKey = new Fixture(true);
         skippedKey.certificateAccepted();
-        assertEquals(0, skippedKey.events.frames.size());
+        assertRequest(skippedKey.events.onlyFrame(), 0x10, 0, 0, 1);
+        skippedKey.events.clearFrames();
         skippedKey.toPhoneProof();
         skippedKey.finishCarProof();
         skippedKey.status(101, 1, false, 4);
@@ -87,9 +89,10 @@ public class SmartAccessSessionTest {
         assertEquals(11, SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload().length);
         fixture.events.clearFrames();
 
-        // No immediate post-cert 0x10 frame may be sent (prevents T10F SAM reset loop).
+        // Odd attempt 1 immediately sends [0x10, FIRST_PACK_WAITING, 0, 1] (matching Trumore 0x2295404 / live 19:32:15).
         fixture.request(0x10, 2, 0, 0);
-        assertEquals(0, fixture.events.frames.size());
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
         assertTrue(fixture.session.isAwaitingPostCertificateResponse());
 
         fixture.data(0x21, fixture.samPublicKey);
@@ -178,9 +181,10 @@ public class SmartAccessSessionTest {
         assertEquals(0, fixture.events.frames.size());
         assertEquals(0, fixture.events.errors.size());
 
-        // No immediate post-cert 0x10 frame may be sent.
+        // Odd attempt 1 immediately sends [0x10, FIRST_PACK_WAITING, 0, 1].
         fixture.request(0x10, 2, 0, 0);
-        assertEquals(0, fixture.events.frames.size());
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
         assertTrue(fixture.session.isAwaitingPostCertificateResponse());
 
         fixture.data(0x21, fixture.samPublicKey);
@@ -230,7 +234,8 @@ public class SmartAccessSessionTest {
         assertEquals(19, events.onlyFrame().length);
         events.clearFrames();
         session.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PACK_COMPLETE, 0, 0));
-        assertEquals(0, events.frames.size());
+        assertRequest(events.onlyFrame(), 0x10, 0, 0, 1);
+        events.clearFrames();
         assertTrue(session.isAwaitingPostCertificateResponse());
 
         // SAM sending 0x21 directly must be accepted because start(false) set awaitingCarKey = true.
@@ -258,12 +263,22 @@ public class SmartAccessSessionTest {
         for (byte[] f : SmartAccessProtocol.encodeDataFrames(0x26, status, 247)) session.receive(f);
         assertTrue(session.isReady());
 
-        // Second start(false) session: verify nudgeCarKeyRequestIfIdle fires AT MOST once.
+        // Second start(false) session: attempt 1 emits immediate 0x10 (0, 1); even attempt 2 stays silent
+        // and allows nudgeCarKeyRequestIfIdle to fire AT MOST once; attempt 3 emits immediate 0x10 (0, 1).
         Events silentEvents = new Events();
         SmartAccessSession silent = new SmartAccessSession(SmartAccessCertificate.parse(certificate, 0),
                 null, data -> sign(phone, data), silentEvents, silentEvents);
         silent.setPacketCapacity(244);
         silent.start(false);
+        silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
+        silentEvents.clearFrames();
+        silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED, 236, 2));
+        silentEvents.clearFrames();
+        silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PACK_COMPLETE, 0, 0));
+        assertRequest(silentEvents.onlyFrame(), 0x10, 0, 0, 1);
+        silentEvents.clearFrames();
+
+        // Even attempt 2 stays silent after PACK_COMPLETE, allowing single fallback nudge.
         silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
         silentEvents.clearFrames();
         silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED, 236, 2));
@@ -276,21 +291,23 @@ public class SmartAccessSessionTest {
         assertFalse(silent.nudgeCarKeyRequestIfIdle());
         assertEquals(0, silentEvents.frames.size());
 
-        // Even if SAM re-requests and re-completes the certificate, nudge must not repeat.
+        // Odd attempt 3 immediately sends [0x10, 0, 0, 1] again, and nudge must not repeat.
         silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
         silentEvents.clearFrames();
         silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED, 236, 2));
         silentEvents.clearFrames();
         silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PACK_COMPLETE, 0, 0));
+        assertRequest(silentEvents.onlyFrame(), 0x10, 0, 0, 1);
+        silentEvents.clearFrames();
         assertFalse(silent.nudgeCarKeyRequestIfIdle());
         assertEquals(0, silentEvents.frames.size());
     }
 
     @Test public void repeatedCertificateFirstPackWaitingAfterZeroLengthAckRecoversHandshake() throws Exception {
-        // Regression test for live vehicle sequence in certificate-ack-diagnostics.txt:
-        // SAM ACKs the 2-chunk certificate with PACK_COMPLETE (0, 0), Companion waits silently
-        // without resetting SAM, and 96ms later SAM emits another FIRST_PACK_WAITING (0x10, 0, 0, 1).
+        // Odd attempt 1 sends immediate [0x10, 0, 0, 1] after zero-length PACK_COMPLETE ACK;
+        // if SAM still re-requests FIRST_PACK_WAITING, even attempt 2 stays silent and recovers.
         Fixture fixture = new Fixture(false);
+        fixture.certAttempt++;
         fixture.request(0x10, 0, 0, 0);
         assertEquals(239, SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload().length);
         fixture.events.clearFrames();
@@ -298,11 +315,12 @@ public class SmartAccessSessionTest {
         assertEquals(8, SmartAccessProtocol.decodeDataFrame(fixture.events.onlyFrame()).payload().length);
         fixture.events.clearFrames();
         fixture.request(0x10, 2, 0, 0); // Real SAM zero-length certificate PACK_COMPLETE ACK
-        assertEquals(0, fixture.events.frames.size());
-
-        // SAM sends second FIRST_PACK_WAITING right after PACK_COMPLETE: must resend cert, not abort!
-        fixture.certificateAccepted();
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
         fixture.events.clearFrames();
+
+        // SAM sends second FIRST_PACK_WAITING right after attempt 1: even attempt 2 stays silent on PACK_COMPLETE.
+        fixture.certificateAccepted();
+        assertEquals(0, fixture.events.frames.size());
         fixture.data(0x21, Arrays.copyOfRange(fixture.samPublicKey, 1, 65));
         assertRequest(fixture.events.onlyFrame(), 0x10, 2, 64, 0);
         fixture.events.clearFrames();
@@ -322,8 +340,10 @@ public class SmartAccessSessionTest {
 
     @Test public void excessiveCertificateReRequestsStillBoundedAgainstInfiniteLoop() throws Exception {
         Fixture fixture = new Fixture(false);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             fixture.certificateAccepted();
+            if ((i & 1) == 0) assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+            else assertEquals(0, fixture.events.frames.size());
             fixture.events.clearFrames();
         }
         fixture.request(0x10, 0, 0, 0);
@@ -564,6 +584,7 @@ public class SmartAccessSessionTest {
         final Events events = new Events();
         final SmartAccessSession session;
         final boolean cached;
+        int certAttempt;
         byte[] ownNonce;
         Fixture(boolean cached) throws GeneralSecurityException {
             this.cached = cached;
@@ -584,12 +605,14 @@ public class SmartAccessSessionTest {
             for (byte[] frame : SmartAccessProtocol.encodeDataFrames(id, payload, 247)) session.receive(frame);
         }
         void certificateAccepted() {
+            certAttempt++;
             request(0x10, 0, 0, 0);
             assertEquals(239, SmartAccessProtocol.decodeDataFrame(events.onlyFrame()).payload().length);
             events.clearFrames(); request(0x10, 1, 239, 2);
             assertEquals(8, SmartAccessProtocol.decodeDataFrame(events.onlyFrame()).payload().length);
             events.clearFrames(); request(0x10, 2, 247, 0);
-            assertEquals(0, events.frames.size());
+            if ((certAttempt & 1) == 1) assertRequest(events.onlyFrame(), 0x10, 0, 0, 1);
+            else assertEquals(0, events.frames.size());
         }
         void toSamNonce() {
             certificateAccepted(); events.clearFrames();

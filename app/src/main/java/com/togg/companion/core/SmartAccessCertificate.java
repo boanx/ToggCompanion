@@ -181,11 +181,16 @@ public final class SmartAccessCertificate {
         Long decode(byte[] bytes, int offset);
     }
 
+    // 1. Primary for owner certs (recovered b98e4c -> DateTime.utc): [hour, minute, day, month, year_LE16]
+    private static final DateDecoder HM_DM_YLE =
+        (b, o) -> decodeCalendar(u16Le(b, o + 4), u8(b, o + 3), u8(b, o + 2), u8(b, o), u8(b, o + 1), 1970, 9999);
+    // 2. Primary for shared certs (owner=false): [minute, hour, day, month, year_LE16]
+    private static final DateDecoder MH_DM_YLE =
+        (b, o) -> decodeCalendar(u16Le(b, o + 4), u8(b, o + 3), u8(b, o + 2), u8(b, o + 1), u8(b, o), 2000, 2200);
+
     private static final DateDecoder[] DATE_DECODERS = new DateDecoder[] {
-        // 1. Primary (recovered b98e4c -> DateTime.utc): [hour, minute, day, month, year_LE16]
-        (b, o) -> decodeCalendar(u16Le(b, o + 4), u8(b, o + 3), u8(b, o + 2), u8(b, o), u8(b, o + 1), 1970, 9999),
-        // 2. Ascending little-endian units: [minute, hour, day, month, year_LE16]
-        (b, o) -> decodeCalendar(u16Le(b, o + 4), u8(b, o + 3), u8(b, o + 2), u8(b, o + 1), u8(b, o), 2000, 2200),
+        HM_DM_YLE,
+        MH_DM_YLE,
         // 3. Month before day: [hour, minute, month, day, year_LE16]
         (b, o) -> decodeCalendar(u16Le(b, o + 4), u8(b, o + 2), u8(b, o + 3), u8(b, o), u8(b, o + 1), 2000, 2200),
         // 4. Minute/hour + month/day: [minute, hour, month, day, year_LE16]
@@ -215,6 +220,16 @@ public final class SmartAccessCertificate {
 
     private static long[] decodeValidityWindow(byte[] bytes) {
         // Consistent pair decoding: BOTH validFrom and validUntil must pass the same strict decoder.
+        // Shared certificates (owner=false) observed live encode UTC as [minute, hour, day, month, year_LE16].
+        boolean sharedCert = bytes.length > 46 && bytes[46] == 0;
+        if (sharedCert) {
+            Long from = MH_DM_YLE.decode(bytes, 34);
+            Long until = MH_DM_YLE.decode(bytes, 40);
+            if (from != null && until != null) {
+                if (until > from) return new long[] { from, until };
+                throw new IllegalArgumentException("Sertifika geçerlilik aralığı hatalı.");
+            }
+        }
         for (DateDecoder decoder : DATE_DECODERS) {
             Long from = decoder.decode(bytes, 34);
             Long until = decoder.decode(bytes, 40);

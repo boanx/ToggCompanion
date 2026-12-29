@@ -27,7 +27,7 @@ public final class SmartAccessSession {
     private final SmartAccessProtocol.Reassembler statusIncoming = new SmartAccessProtocol.Reassembler();
     private byte[] carKey, ownNonce, samNonce;
     private List<byte[]> outgoing;
-    private static final int MAX_CERTIFICATE_SENDS_PER_HANDSHAKE = 3;
+    private static final int MAX_CERTIFICATE_SENDS_PER_HANDSHAKE = 4;
     private int outgoingRequest, outgoingBlock, certificateSendCount, challengeSendCount;
     private int incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
     private long counter = -1;
@@ -201,6 +201,10 @@ public final class SmartAccessSession {
             incomingRequest = SmartAccessProtocol.REQUEST_USER_CERTIFICATE;
             if (!carKeyVerifiedInSession && samNonce == null) {
                 awaitingCarKey = true;
+                if ((certificateSendCount & 1) == 1) {
+                    transport.send(SmartAccessProtocol.encodeRequest(incomingRequest,
+                            SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
+                }
             }
             listener.onStage("Kullanıcı sertifikası araç tarafından alındı; araç anahtarı doğrulanıyor.");
         } else if (frame.commandId == SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE) {
@@ -324,6 +328,10 @@ public final class SmartAccessSession {
     public boolean isAwaitingPostCertificateResponse() {
         return !closed && started && certificateAccepted && !carKeyVerifiedInSession
                 && samNonce == null && !phoneProofAccepted && !carProofAccepted && outgoing == null;
+    }
+
+    public boolean isCarProofAccepted() {
+        return carProofAccepted;
     }
 
     /**

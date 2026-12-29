@@ -172,6 +172,33 @@ public class SmartAccessCertificateTest {
         assertFalse(summary.contains(USER));
     }
 
+    @Test public void sharedCertificatePrioritizesMinuteHourUtcEncodingEvenWhenBothUnder24() {
+        // Live shared cert sample (owner=false, mode=4): f=[3, 20, 25, 12, 234, 7] -> 2026-12-25T20:03:00Z
+        byte[] liveSample = fixtureWithDates(
+                new byte[] { 3, 20, 25, 12, (byte) (2026 & 255), (byte) (2026 >> 8) },
+                new byte[] { 3, 20, 25, 12, (byte) (2027 & 255), (byte) (2027 >> 8) });
+        liveSample[46] = 0;
+        liveSample[47] = 4;
+        SmartAccessCertificate parsedLive = SmartAccessCertificate.parse(liveSample, 0);
+        assertFalse(parsedLive.isOwner);
+        assertEquals(4, parsedLive.userMode);
+        assertEquals(utcMillis(2026, 12, 25, 20, 3), parsedLive.validFromMillis);
+        assertEquals(utcMillis(2027, 12, 25, 20, 3), parsedLive.validUntilMillis);
+
+        // Early UTC day case where minute (20) > hour (0) and both <= 23:
+        // MH_DM_YLE decodes 00:20 UTC (active at 00:21 UTC); HM_DM_YLE would shift +19h40m to 20:00 UTC.
+        byte[] earlyUtc = fixtureWithDates(
+                new byte[] { 20, 0, 26, 12, (byte) (2026 & 255), (byte) (2026 >> 8) },
+                new byte[] { 20, 0, 26, 12, (byte) (2027 & 255), (byte) (2027 >> 8) });
+        earlyUtc[46] = 0;
+        earlyUtc[47] = 4;
+        SmartAccessCertificate parsedEarly = SmartAccessCertificate.parse(earlyUtc, 0);
+        assertEquals(utcMillis(2026, 12, 26, 0, 20), parsedEarly.validFromMillis);
+        assertEquals(utcMillis(2027, 12, 26, 0, 20), parsedEarly.validUntilMillis);
+        assertTrue(parsedEarly.isValidAt(utcMillis(2026, 12, 26, 0, 21)));
+        assertTrue(parsedEarly.isActiveAt(utcMillis(2026, 12, 26, 0, 21)));
+    }
+
     private static byte[] fixture() {
         byte[] bytes = new byte[247]; bytes[0] = 1;
         UUID uuid = UUID.fromString(USER); ByteBuffer.wrap(bytes, 1, 16).putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits());

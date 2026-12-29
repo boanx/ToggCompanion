@@ -10,8 +10,8 @@ android {
         applicationId = "com.togg.companion"
         minSdk = 30
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.5.3"
+        versionCode = 4
+        versionName = "1.5.4"
     }
 
     signingConfigs {

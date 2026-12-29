@@ -53,4 +53,13 @@ public class VehicleBleManagerTest {
         // Fallback when 2413 does not notify: 2415 carries all frames.
         assertTrue(VehicleBleManager.shouldAcceptIncomingFrame(true, false, certReq));
     }
+
+    @Test public void concurrentExternalSessionDetectedOnlyWhenStatusStreamsWithoutCommandResponses() {
+        assertTrue(VehicleBleManager.isConcurrentExternalSessionLikely(false, 0, 4, 2500L));
+        assertTrue(VehicleBleManager.isConcurrentExternalSessionLikely(false, 0, 10, 5000L));
+        assertFalse(VehicleBleManager.isConcurrentExternalSessionLikely(true, 0, 10, 5000L));
+        assertFalse(VehicleBleManager.isConcurrentExternalSessionLikely(false, 1, 10, 5000L));
+        assertFalse(VehicleBleManager.isConcurrentExternalSessionLikely(false, 0, 3, 5000L));
+        assertFalse(VehicleBleManager.isConcurrentExternalSessionLikely(false, 0, 10, 2499L));
+    }
 }

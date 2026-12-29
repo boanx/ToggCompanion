@@ -102,7 +102,8 @@ public final class VehicleBleManager {
     private CommandCallback commandCallback;
     private boolean writeBusy, noResponseWrite, commandPending, servicesStarted;
     private int negotiatedMtu = 23, generation, setupGeneration;
-    private long txCount, rxCount, lastStatusAt;
+    private long txCount, rxCount, lastStatusAt, authStartedAtMs;
+    private int authCommandChannelRxCount, unauthenticatedStatusRxCount;
     private String sessionVin = "", sessionTruId = "", sessionAccount = "";
     private Runnable authTimeout, commandTimeout, writeTimeout, statusPoll, connectionTimeout, postCertNudge;
 
@@ -757,6 +758,9 @@ public final class VehicleBleManager {
                     break;
                 }
             }
+            authStartedAtMs = System.currentTimeMillis();
+            authCommandChannelRxCount = 0;
+            unauthenticatedStatusRxCount = 0;
             session.start(!certificateRequestQueued);
             authTimeout = () -> {
                 String message = session != null && session.isAwaitingPostCertificateResponse()
@@ -872,6 +876,12 @@ public final class VehicleBleManager {
         return UUID_CHAR_FEEDBACK.equals(uuid) ? "2415" : UUID_CHAR_COMMAND.equals(uuid) ? "2413" : "other";
     }
 
+    static boolean isConcurrentExternalSessionLikely(boolean sessionReady, int commandChannelRxCount,
+            int unauthenticatedStatusRxCount, long elapsedAuthMs) {
+        return !sessionReady && commandChannelRxCount == 0
+                && unauthenticatedStatusRxCount >= 4 && elapsedAuthMs >= 2500L;
+    }
+
     private void receiveFrame(BluetoothGatt connection, UUID sourceUuid, byte[] bytes) {
         if (connection != gatt) return;
         boolean fromFeedback = UUID_CHAR_FEEDBACK.equals(sourceUuid);
@@ -900,8 +910,22 @@ public final class VehicleBleManager {
             return;
         }
         if (!validSessionBinding()) { sessionFailure("Oturum veya VIN değişti."); return; }
-        cancel(postCertNudge);
         SmartAccessSession active = session;
+        if (!active.isReady()) {
+            if (!fromFeedback) {
+                authCommandChannelRxCount++;
+            } else if (bytes.length >= 8 && (bytes[0] & 255) == SmartAccessProtocol.SAM_APP_STATUS_MSG
+                    && !active.isCarProofAccepted()) {
+                unauthenticatedStatusRxCount++;
+            }
+            if (isConcurrentExternalSessionLikely(active.isReady(), authCommandChannelRxCount,
+                    unauthenticatedStatusRxCount, System.currentTimeMillis() - authStartedAtMs)) {
+                record("CONCURRENT_BLE_SESSION ch=2415 count=" + unauthenticatedStatusRxCount);
+                sessionFailure("Araç BLE oturumu şu anda Trumore uygulamasında açık. Trumore'da Dijital Anahtar bağlantısını kesip uygulamayı kapatarak tekrar bağlanın.");
+                return;
+            }
+        }
+        cancel(postCertNudge);
         active.receive(bytes);
         schedulePostCertNudgeIfNeeded(generation, session);
     }
@@ -955,6 +979,7 @@ public final class VehicleBleManager {
         cancel(authTimeout); cancel(commandTimeout); cancel(writeTimeout); cancel(statusPoll); cancel(postCertNudge);
         if (session != null) session.close(); session = null;
         writeQueue.clear(); writeBusy = false; activeWriteChar = null; lastStatusAt = 0;
+        authStartedAtMs = 0; authCommandChannelRxCount = 0; unauthenticatedStatusRxCount = 0;
         AccessCallback auth = authenticationCallback; authenticationCallback = null;
         accessReply(auth, false, message);
         CommandCallback command = commandCallback; commandCallback = null; commandPending = false;

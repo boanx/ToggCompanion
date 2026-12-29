@@ -105,7 +105,15 @@ public final class VehicleBleManager {
     private long txCount, rxCount, lastStatusAt, authStartedAtMs;
     private int authCommandChannelRxCount, unauthenticatedStatusRxCount;
     private String sessionVin = "", sessionTruId = "", sessionAccount = "";
+    static final long GATT_CLOSE_FALLBACK_MS = 750L;
+    static final long POST_CLOSE_CONNECT_SETTLE_MS = 200L;
     private Runnable authTimeout, commandTimeout, writeTimeout, statusPoll, connectionTimeout, postCertNudge;
+    private final java.util.Map<BluetoothGatt, Runnable> closingGatts = new java.util.IdentityHashMap<>();
+    private volatile long lastGattClosedAtMs = 0L;
+    private Runnable pendingConnectRunnable;
+    private BluetoothLeScanner activeScanner;
+    private ScanCallback activeScanCallback;
+    private Runnable scanStopRunnable;
 
     private VehicleBleManager(Context context) {
         appContext = context.getApplicationContext();
@@ -245,7 +253,8 @@ public final class VehicleBleManager {
         text.append("Android: ").append(Build.VERSION.SDK_INT).append("\nGATT: ").append(state)
                 .append("\nOturum: ").append(accessState).append("\nMTU: ").append(negotiatedMtu)
                 .append("\nGönderilen/Alınan: ").append(txCount).append('/').append(rxCount)
-                .append("\nSertifika: ").append(certificate != null ? "alındı" : "yok")
+                .append("\nSertifika: ").append(certificate != null ? "alındı" : (!getConfiguredTruId().isEmpty() ? "kayıtlı" : "yok"))
+                .append("\nKapanan GATT: ").append(closingGattCount())
                 .append("\nİmzalı durum yaşı (ms): ").append(lastStatusAt == 0 ? -1 : System.currentTimeMillis()-lastStatusAt)
                 .append("\n");
         if (session != null && session.getStatus() != null) {
@@ -331,8 +340,30 @@ public final class VehicleBleManager {
                 ? " [Smart Access servisi görüldü]" : " [Servis doğrulanmadı]");
     }
 
+    public void stopActiveScan() {
+        cancel(scanStopRunnable);
+        scanStopRunnable = null;
+        BluetoothLeScanner scanner;
+        ScanCallback callback;
+        boolean resetScanning;
+        synchronized (this) {
+            scanner = activeScanner;
+            callback = activeScanCallback;
+            activeScanner = null;
+            activeScanCallback = null;
+            resetScanning = state == ConnectionState.SCANNING && gatt == null && !demoConnected && pendingConnectRunnable == null;
+        }
+        if (scanner != null && callback != null) {
+            try { scanner.stopScan(callback); } catch (SecurityException | IllegalStateException ignored) { }
+        }
+        if (resetScanning) {
+            setState(ConnectionState.DISCONNECTED);
+        }
+    }
+
     /** Return matching BLE advertisements together with already bonded Togg devices. */
     public void scanForToggDevices(Consumer<List<BluetoothDevice>> callback) {
+        stopActiveScan();
         List<BluetoothDevice> matches = getPairedToggDevices();
         BluetoothAdapter a = adapter();
         if (a == null || !a.isEnabled() || !hasConnectPermission()
@@ -362,15 +393,26 @@ public final class VehicleBleManager {
             }
         };
         try {
+            synchronized (this) {
+                activeScanner = scanner;
+                activeScanCallback = scan;
+            }
+            if (getConnectionState() == ConnectionState.DISCONNECTED) {
+                setState(ConnectionState.SCANNING);
+            }
             scanner.startScan(scan);
-            main.postDelayed(() -> {
-                try { scanner.stopScan(scan); } catch (SecurityException ignored) { }
+            scanStopRunnable = () -> {
+                stopActiveScan();
                 synchronized (matches) {
                     matches.sort((left, right) -> Integer.compare(discoveryRank(right), discoveryRank(left)));
                     callback.accept(new ArrayList<>(matches));
                 }
-            }, 5000);
-        } catch (SecurityException e) { main.post(() -> callback.accept(matches)); }
+            };
+            main.postDelayed(scanStopRunnable, 5000);
+        } catch (SecurityException | IllegalStateException e) {
+            stopActiveScan();
+            main.post(() -> callback.accept(matches));
+        }
     }
 
     public boolean connectToPairedTogg(Context context) {
@@ -384,19 +426,91 @@ public final class VehicleBleManager {
         return false;
     }
 
+    private int closingGattCount() {
+        synchronized (closingGatts) { return closingGatts.size(); }
+    }
+
+    static long computeConnectDelayMs(boolean hasClosingGatt, long nowMs, long lastClosedAtMs) {
+        if (hasClosingGatt) return 100L;
+        if (lastClosedAtMs > 0L) {
+            long elapsed = nowMs - lastClosedAtMs;
+            if (elapsed >= 0L && elapsed < POST_CLOSE_CONNECT_SETTLE_MS) {
+                return POST_CLOSE_CONNECT_SETTLE_MS - elapsed;
+            }
+        }
+        return 0L;
+    }
+
+    static boolean shouldReleaseInBackground(boolean demo, boolean commandReady, AccessState access, boolean hasGattOrPending) {
+        if (demo || commandReady || !hasGattOrPending) return false;
+        return access != AccessState.AUTHENTICATING
+                && access != AccessState.COMMAND_PENDING
+                && access != AccessState.PREPARING_KEY
+                && access != AccessState.FETCHING_CERTIFICATE;
+    }
+
+    public void releaseIfUnauthenticated() {
+        stopActiveScan();
+        boolean hasGattOrPending;
+        synchronized (this) {
+            hasGattOrPending = gatt != null || pendingConnectRunnable != null;
+        }
+        if (shouldReleaseInBackground(isDemoConnected(), isCommandReady(), accessState, hasGattOrPending)) {
+            record("GATT_RELEASE_BACKGROUND");
+            disconnect("Uygulama arka plana geçti; yetkisiz BLE bağlantısı serbest bırakıldı.");
+        }
+    }
+
     public void connectToVehicle(Context context, BluetoothDevice device) {
         if (device == null || !isBluetoothEnabled() || !hasConnectPermission()) { setState(ConnectionState.DISCONNECTED); return; }
-        disconnect();
+        stopActiveScan();
+        disconnect("Yeni BLE bağlantısı başlatılıyor.");
         synchronized (this) { demoConnected = false; }
         connectionError = null;
+        Context appCtx = context != null ? context.getApplicationContext() : appContext;
         try {
             deviceName = device.getName();
+            int connectEpoch = ++generation;
             setState(ConnectionState.CONNECTING);
-            gatt = device.connectGatt(context.getApplicationContext(), false, new BluetoothGattCallback() {
+            scheduleConnectWhenSettled(appCtx, device, connectEpoch);
+        } catch (SecurityException | IllegalArgumentException e) { setState(ConnectionState.DISCONNECTED); }
+    }
+
+    private void scheduleConnectWhenSettled(Context appCtx, BluetoothDevice device, int connectEpoch) {
+        if (connectEpoch != generation || getConnectionState() != ConnectionState.CONNECTING) return;
+        if (!isBluetoothEnabled() || !hasConnectPermission()) {
+            setState(ConnectionState.DISCONNECTED);
+            return;
+        }
+        long delayMs = computeConnectDelayMs(closingGattCount() > 0, System.currentTimeMillis(), lastGattClosedAtMs);
+        if (delayMs > 0L) {
+            Runnable retry = () -> {
+                synchronized (this) { pendingConnectRunnable = null; }
+                scheduleConnectWhenSettled(appCtx, device, connectEpoch);
+            };
+            synchronized (this) { pendingConnectRunnable = retry; }
+            main.postDelayed(retry, delayMs);
+            return;
+        }
+        synchronized (this) { pendingConnectRunnable = null; }
+        openGattConnection(appCtx, device);
+    }
+
+    private void openGattConnection(Context appCtx, BluetoothDevice device) {
+        try {
+            gatt = device.connectGatt(appCtx, false, new BluetoothGattCallback() {
                 @Override public void onConnectionStateChange(BluetoothGatt connection, int status, int newState) {
                     main.post(() -> handleConnectionState(connection, status, newState));
                 }
                 private void handleConnectionState(BluetoothGatt connection, int status, int newState) {
+                    boolean isClosing;
+                    synchronized (closingGatts) { isClosing = closingGatts.containsKey(connection); }
+                    if (isClosing) {
+                        if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            finishClosingGatt(connection, status, false);
+                        }
+                        return;
+                    }
                     if (connection != gatt) return;
                     record("GATT_STATE status=" + status + " state=" + newState);
                     if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
@@ -556,21 +670,62 @@ public final class VehicleBleManager {
     }
 
     private void disconnect(String reason) {
+        stopActiveScan();
+        Runnable pending;
+        synchronized (this) {
+            pending = pendingConnectRunnable;
+            pendingConnectRunnable = null;
+        }
+        cancel(pending);
         cancel(connectionTimeout);
         generation++;
         clearSession(reason);
         certificate = null;
         deferredFrames.clear(); writeQueue.clear(); writeBusy = false; activeWriteChar = null; commandChannelNotifies = false; servicesStarted = false; negotiatedMtu = 23;
         BluetoothGatt previous;
+        BluetoothGattCharacteristic prevWrite, prevFeedback;
         synchronized (this) {
             previous = gatt; gatt = null; demoConnected = false; deviceName = null;
+            prevWrite = writeChar; prevFeedback = feedbackChar;
             writeChar = null; feedbackChar = null; notificationQueue.clear();
         }
         if (previous != null) {
-            try { previous.disconnect(); previous.close(); } catch (SecurityException ignored) { }
+            gracefullyDisconnectAndClose(previous, prevWrite, prevFeedback);
         }
         setState(ConnectionState.DISCONNECTED);
         setAccessState(AccessState.DISCONNECTED, "BLE bağlı değil.");
+    }
+
+    private void gracefullyDisconnectAndClose(BluetoothGatt target, BluetoothGattCharacteristic prevWrite,
+                                              BluetoothGattCharacteristic prevFeedback) {
+        try {
+            if (prevWrite != null) target.setCharacteristicNotification(prevWrite, false);
+            if (prevFeedback != null) target.setCharacteristicNotification(prevFeedback, false);
+        } catch (SecurityException | IllegalStateException ignored) { }
+        Runnable fallback = () -> finishClosingGatt(target, -1, true);
+        synchronized (closingGatts) {
+            Runnable prior = closingGatts.put(target, fallback);
+            cancel(prior);
+        }
+        main.postDelayed(fallback, GATT_CLOSE_FALLBACK_MS);
+        record("GATT_DISCONNECTING");
+        try {
+            target.disconnect();
+        } catch (SecurityException | IllegalStateException error) {
+            finishClosingGatt(target, -2, true);
+        }
+    }
+
+    private void finishClosingGatt(BluetoothGatt target, int status, boolean timedOut) {
+        Runnable fallback;
+        synchronized (closingGatts) {
+            if (!closingGatts.containsKey(target)) return;
+            fallback = closingGatts.remove(target);
+        }
+        cancel(fallback);
+        try { target.close(); } catch (SecurityException | IllegalStateException ignored) { }
+        lastGattClosedAtMs = System.currentTimeMillis();
+        record(timedOut ? "GATT_CLOSED_FALLBACK" : "GATT_CLOSED status=" + status);
     }
 
     public void setDemoConnected(boolean connected) {

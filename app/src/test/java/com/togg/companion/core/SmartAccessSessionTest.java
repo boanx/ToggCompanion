@@ -291,14 +291,12 @@ public class SmartAccessSessionTest {
         assertFalse(silent.nudgeCarKeyRequestIfIdle());
         assertEquals(0, silentEvents.frames.size());
 
-        // Odd attempt 3 immediately sends [0x10, 0, 0, 1] again, and nudge must not repeat.
+        // 3rd FIRST_PACK_WAITING exceeds the 2-send cap and closes with [SAM_CERT_REJECTED].
         silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.FIRST_PACK_WAITING, 0, 1));
-        silentEvents.clearFrames();
-        silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED, 236, 2));
-        silentEvents.clearFrames();
-        silent.receive(SmartAccessProtocol.encodeRequest(0x10, SmartAccessProtocol.RequestState.PACK_COMPLETE, 0, 0));
-        assertRequest(silentEvents.onlyFrame(), 0x10, 0, 0, 1);
-        silentEvents.clearFrames();
+        assertFalse(silent.isReady());
+        assertEquals(1, silentEvents.errors.size());
+        assertTrue(silentEvents.errors.get(0).contains("[SAM_CERT_REJECTED]"));
+        assertEquals(0, silentEvents.frames.size());
         assertFalse(silent.nudgeCarKeyRequestIfIdle());
         assertEquals(0, silentEvents.frames.size());
     }
@@ -326,6 +324,7 @@ public class SmartAccessSessionTest {
         fixture.events.clearFrames();
         byte[] samNonce = new byte[10]; Arrays.fill(samNonce, (byte) 0x31);
         fixture.data(0x27, samNonce);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 10, 0);
         fixture.events.clearFrames();
         fixture.request(0x11, 0, 0, 0);
         fixture.events.clearFrames();
@@ -340,7 +339,7 @@ public class SmartAccessSessionTest {
 
     @Test public void excessiveCertificateReRequestsStillBoundedAgainstInfiniteLoop() throws Exception {
         Fixture fixture = new Fixture(false);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 2; i++) {
             fixture.certificateAccepted();
             if ((i & 1) == 0) assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
             else assertEquals(0, fixture.events.frames.size());
@@ -348,6 +347,7 @@ public class SmartAccessSessionTest {
         }
         fixture.request(0x10, 0, 0, 0);
         assertClosed(fixture);
+        assertTrue(fixture.events.errors.get(0).contains("[SAM_CERT_REJECTED]"));
     }
 
     @Test public void commandRequiresAcknowledgmentAndFreshSignedPhysicalStatus() throws Exception {

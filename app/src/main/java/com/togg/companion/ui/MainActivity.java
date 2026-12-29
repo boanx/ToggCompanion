@@ -3721,6 +3721,14 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        if (!isChangingConfigurations() && bleManager != null) {
+            bleManager.releaseIfUnauthenticated();
+        }
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= 33 && homeBackCallbackRegistered && homeBackCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(homeBackCallback);
@@ -3728,6 +3736,9 @@ public final class MainActivity extends Activity {
         }
         if (directionsPage != null) directionsPage.close();
         if (smartAccessSetupDialog != null) smartAccessSetupDialog.dismiss();
+        if (isFinishing() && !isChangingConfigurations() && bleManager != null && !bleManager.isCommandReady()) {
+            bleManager.disconnect();
+        }
         bleManager.removeListener(bleListener);
         bleManager.removeTelemetryListener(bleTelemetryListener);
         bleManager.removeAccessListener(accessListener);

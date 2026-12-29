@@ -62,4 +62,40 @@ public class VehicleBleManagerTest {
         assertFalse(VehicleBleManager.isConcurrentExternalSessionLikely(false, 0, 3, 5000L));
         assertFalse(VehicleBleManager.isConcurrentExternalSessionLikely(false, 0, 10, 2499L));
     }
+
+    @Test public void connectSettleGuardWaitsForClosingGattAndPostCloseWindow() {
+        assertTrue(VehicleBleManager.computeConnectDelayMs(true, 5000L, 0L) == 100L);
+        assertTrue(VehicleBleManager.computeConnectDelayMs(true, 5000L, 4950L) == 100L);
+        assertTrue(VehicleBleManager.computeConnectDelayMs(false, 5000L, 0L) == 0L);
+        assertTrue(VehicleBleManager.computeConnectDelayMs(false, 5050L, 5000L)
+                == VehicleBleManager.POST_CLOSE_CONNECT_SETTLE_MS - 50L);
+        assertTrue(VehicleBleManager.computeConnectDelayMs(false,
+                5000L + VehicleBleManager.POST_CLOSE_CONNECT_SETTLE_MS, 5000L) == 0L);
+        assertTrue(VehicleBleManager.computeConnectDelayMs(false, 5500L, 5000L) == 0L);
+        assertTrue(VehicleBleManager.computeConnectDelayMs(false, 4990L, 5000L) == 0L);
+    }
+
+    @Test public void backgroundReleaseFreesOnlyIdleUnauthenticatedLiveGatt() {
+        assertTrue(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.TRANSPORT_READY, true));
+        assertTrue(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.DISCONNECTED, true));
+        assertTrue(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.ERROR, true));
+
+        assertFalse(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.TRANSPORT_READY, false));
+        assertFalse(VehicleBleManager.shouldReleaseInBackground(true, false,
+                VehicleBleManager.AccessState.TRANSPORT_READY, true));
+        assertFalse(VehicleBleManager.shouldReleaseInBackground(false, true,
+                VehicleBleManager.AccessState.READY, true));
+        assertFalse(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.AUTHENTICATING, true));
+        assertFalse(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.COMMAND_PENDING, true));
+        assertFalse(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.PREPARING_KEY, true));
+        assertFalse(VehicleBleManager.shouldReleaseInBackground(false, false,
+                VehicleBleManager.AccessState.FETCHING_CERTIFICATE, true));
+    }
 }

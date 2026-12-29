@@ -1,5 +1,6 @@
 package com.togg.companion.data.remote;
 
+import com.togg.companion.core.CostOverviewRecord;
 import com.togg.companion.core.TripEfficiencyRecord;
 import com.togg.companion.data.SecureTokenStorage;
 
@@ -282,6 +283,121 @@ public final class TripBackendApiClient {
         }, "togg-abrp-send-now").start();
     }
 
+    public interface CostOverviewCallback {
+        void onSuccess(CostOverviewRecord overview);
+        void onError(String message);
+    }
+
+    public interface InvoiceImportCallback {
+        void onSuccess(CostOverviewRecord.InvoiceImportResult result);
+        void onError(String message);
+    }
+
+    public interface SimpleActionCallback {
+        void onSuccess();
+        void onError(String message);
+    }
+
+    public interface CostSettingsCallback {
+        void onSuccess(CostOverviewRecord.CostSettings settings);
+        void onError(String message);
+    }
+
+    public void fetchCostOverview(int days, CostOverviewCallback callback) {
+        if (callback == null) return;
+        final String daysQuery = days >= 3650 ? "all" : String.valueOf(Math.max(1, days));
+        new Thread(() -> {
+            try {
+                String baseUrl = resolveBaseUrl();
+                String token = requireApiToken(storage.getTripBackendToken());
+                String body = executeReadOnlyGet(baseUrl + "/api/v1/costs?days=" + daysQuery, token);
+                CostOverviewRecord parsed = CostOverviewRecord.parseOverview(body);
+                callback.onSuccess(parsed);
+            } catch (IllegalArgumentException | ApiException err) {
+                callback.onError(err.getMessage());
+            } catch (Exception err) {
+                callback.onError("Maliyet verileri okunamadı. Bağlantıyı kontrol edin.");
+            }
+        }, "togg-cost-overview").start();
+    }
+
+    public void uploadInvoiceJson(String rawJson, InvoiceImportCallback callback) {
+        if (callback == null) return;
+        new Thread(() -> {
+            try {
+                String trimmed = rawJson == null ? "" : rawJson.trim();
+                if (trimmed.isEmpty()) {
+                    throw new IllegalArgumentException("JSON içeriği boş.");
+                }
+                // Validate locally as a JSON object before sending.
+                new JSONObject(trimmed);
+                String baseUrl = resolveBaseUrl();
+                String token = requireApiToken(storage.getTripBackendToken());
+                String body = executeConfigRequest(baseUrl + "/api/v1/invoices", "POST", token, trimmed);
+                callback.onSuccess(CostOverviewRecord.parseImportResult(body));
+            } catch (org.json.JSONException invalid) {
+                callback.onError("Seçilen dosya geçerli bir JSON nesnesi değil.");
+            } catch (IllegalArgumentException | ApiException err) {
+                callback.onError(err.getMessage());
+            } catch (Exception err) {
+                callback.onError("Faturalar yüklenemedi. Bağlantıyı kontrol edin.");
+            }
+        }, "togg-invoice-upload").start();
+    }
+
+    public void deleteInvoice(String invoiceId, SimpleActionCallback callback) {
+        if (callback == null) return;
+        new Thread(() -> {
+            try {
+                if (invoiceId == null || invoiceId.trim().isEmpty()) {
+                    throw new IllegalArgumentException("Geçersiz fatura kimliği.");
+                }
+                String baseUrl = resolveBaseUrl();
+                String token = requireApiToken(storage.getTripBackendToken());
+                String encoded = URLEncoder.encode(invoiceId.trim(), StandardCharsets.UTF_8.name());
+                executeConfigRequest(baseUrl + "/api/v1/invoices/" + encoded, "DELETE", token, null);
+                callback.onSuccess();
+            } catch (IllegalArgumentException | ApiException err) {
+                callback.onError(err.getMessage());
+            } catch (Exception err) {
+                callback.onError("Fatura silinemedi. Bağlantıyı kontrol edin.");
+            }
+        }, "togg-invoice-delete").start();
+    }
+
+    public void saveCostSettings(CostOverviewRecord.CostSettings settings, CostSettingsCallback callback) {
+        if (callback == null) return;
+        new Thread(() -> {
+            try {
+                String baseUrl = resolveBaseUrl();
+                String token = requireApiToken(storage.getTripBackendToken());
+                JSONObject payload = new JSONObject();
+                payload.put("homeChargingEnabled", settings.homeChargingEnabled);
+                payload.put("homeTariffTryPerKwh", settings.homeTariffTryPerKwh);
+                payload.put("homeAcLossPct", settings.homeAcLossPct);
+                payload.put("fallbackTryPerKwh", settings.fallbackTryPerKwh);
+                payload.put("includeGiftCards", settings.includeGiftCards);
+                payload.put("includeIdleFees", settings.includeIdleFees);
+                String body = executeConfigRequest(baseUrl + "/api/v1/costs/settings", "POST", token, payload.toString());
+                JSONObject root = new JSONObject(body);
+                JSONObject st = root.optJSONObject("settings");
+                CostOverviewRecord.CostSettings saved = st == null ? settings : new CostOverviewRecord.CostSettings(
+                        st.optBoolean("homeChargingEnabled", settings.homeChargingEnabled),
+                        st.optDouble("homeTariffTryPerKwh", settings.homeTariffTryPerKwh),
+                        st.optDouble("homeAcLossPct", settings.homeAcLossPct),
+                        st.optDouble("fallbackTryPerKwh", settings.fallbackTryPerKwh),
+                        st.optBoolean("includeGiftCards", settings.includeGiftCards),
+                        st.optBoolean("includeIdleFees", settings.includeIdleFees)
+                );
+                callback.onSuccess(saved);
+            } catch (IllegalArgumentException | ApiException err) {
+                callback.onError(err.getMessage());
+            } catch (Exception err) {
+                callback.onError("Tarife ayarları kaydedilemedi.");
+            }
+        }, "togg-cost-settings").start();
+    }
+
     public static String normalizeAndValidateBaseUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("Önce sunucu adresini girin.");
@@ -324,6 +440,12 @@ public final class TripBackendApiClient {
             path = path.substring(0, path.length() - "/api/v1/abrp/send-now".length());
         } else if (path.endsWith("/api/v1/abrp")) {
             path = path.substring(0, path.length() - "/api/v1/abrp".length());
+        } else if (path.endsWith("/api/v1/costs/settings")) {
+            path = path.substring(0, path.length() - "/api/v1/costs/settings".length());
+        } else if (path.endsWith("/api/v1/costs")) {
+            path = path.substring(0, path.length() - "/api/v1/costs".length());
+        } else if (path.endsWith("/api/v1/invoices")) {
+            path = path.substring(0, path.length() - "/api/v1/invoices".length());
         } else if (path.endsWith("/api/v1")) {
             path = path.substring(0, path.length() - "/api/v1".length());
         }

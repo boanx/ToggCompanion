@@ -21,14 +21,44 @@ const vehicleStripGrid = document.getElementById('vehicle-strip-grid');
 const detailEmpty = document.getElementById('detail-empty');
 const detailContent = document.getElementById('detail-content');
 
+const viewTabs = document.getElementById('view-tabs');
+const tabTrips = document.getElementById('tab-trips');
+const tabCosts = document.getElementById('tab-costs');
+const costsPanel = document.getElementById('costs-panel');
+const costsFeedback = document.getElementById('costs-feedback');
+const costKpiGrid = document.getElementById('cost-kpi-grid');
+const costOdoBadge = document.getElementById('cost-odo-badge');
+const costDailyList = document.getElementById('cost-daily-list');
+const costProviderBadge = document.getElementById('cost-provider-badge');
+const costProviderList = document.getElementById('cost-provider-list');
+const costInvoiceBadge = document.getElementById('cost-invoice-badge');
+const costInvoiceList = document.getElementById('cost-invoice-list');
+const costSessionsCard = document.getElementById('cost-sessions-card');
+const costSessionBadge = document.getElementById('cost-session-badge');
+const costSessionList = document.getElementById('cost-session-list');
+
+const costImportBox = document.getElementById('cost-import-box');
+const costAddForm = document.getElementById('cost-add-form');
+const costSettingsForm = document.getElementById('cost-settings-form');
+
 let activeToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
 let cachedTrips = [];
 let selectedTripId = null;
 let currentWatchActive = false;
+let activeView = 'trips';
+let costDaysParam = '30';
 
 function fmtNum(val, digits = 1) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
   return Number(val).toFixed(digits).replace('.', ',');
+}
+
+function fmtTry(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
+  return new Intl.NumberFormat('tr-TR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(val)) + ' TL';
 }
 
 function fmtDateTr(ms) {
@@ -100,12 +130,38 @@ async function apiPost(path, body) {
   return payload;
 }
 
+async function apiDelete(path) {
+  const res = await fetch(path, {
+    method: 'DELETE',
+    headers: {
+      accept: 'application/json',
+      authorization: `Bearer ${activeToken}`,
+    },
+  });
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (res.status === 401) {
+    clearSession('Oturum reddedildi: API erişim anahtarını kontrol edin.');
+    throw new Error('UNAUTHORIZED');
+  }
+  if (!res.ok) {
+    throw new Error((payload && payload.error) || `Sunucu hatası (HTTP ${res.status})`);
+  }
+  return payload;
+}
+
 function clearSession(errorMsg = '') {
   activeToken = '';
   sessionStorage.removeItem(SESSION_TOKEN_KEY);
   dashboardPanel.classList.add('hidden');
   headerActions.classList.add('hidden');
   if (vehicleStrip) vehicleStrip.classList.add('hidden');
+  if (viewTabs) viewTabs.classList.add('hidden');
+  if (costsPanel) costsPanel.classList.add('hidden');
   authPanel.classList.remove('hidden');
   if (errorMsg) {
     authError.textContent = errorMsg;
@@ -121,8 +177,15 @@ async function loadTrips() {
   const st = data.status || {};
 
   authPanel.classList.add('hidden');
-  dashboardPanel.classList.remove('hidden');
   headerActions.classList.remove('hidden');
+  if (viewTabs) viewTabs.classList.remove('hidden');
+  if (activeView === 'trips') {
+    dashboardPanel.classList.remove('hidden');
+    if (costsPanel) costsPanel.classList.add('hidden');
+  } else {
+    dashboardPanel.classList.add('hidden');
+    if (costsPanel) costsPanel.classList.remove('hidden');
+  }
 
   providerBadge.textContent =
     st.providerKind === 'live' ? 'Kaynak: Canlı' : 'Kaynak: Sentetik Doğrulama';
@@ -747,6 +810,297 @@ function buildEmpiricalDistributionSvg(tripGain, historicalGains, score) {
   return svg;
 }
 
+function showCostFeedback(msg, isError = false) {
+  if (!costsFeedback) return;
+  costsFeedback.textContent = msg;
+  costsFeedback.classList.toggle('error', isError);
+  costsFeedback.classList.remove('hidden');
+}
+
+function hideCostDrawers() {
+  if (costImportBox) costImportBox.classList.add('hidden');
+  if (costAddForm) costAddForm.classList.add('hidden');
+  if (costSettingsForm) costSettingsForm.classList.add('hidden');
+}
+
+function switchView(view) {
+  activeView = view === 'costs' ? 'costs' : 'trips';
+  if (tabTrips) {
+    tabTrips.classList.toggle('active', activeView === 'trips');
+    tabTrips.setAttribute('aria-selected', String(activeView === 'trips'));
+  }
+  if (tabCosts) {
+    tabCosts.classList.toggle('active', activeView === 'costs');
+    tabCosts.setAttribute('aria-selected', String(activeView === 'costs'));
+  }
+  if (activeView === 'costs') {
+    dashboardPanel.classList.add('hidden');
+    if (costsPanel) costsPanel.classList.remove('hidden');
+    loadCosts().catch((err) => {
+      if (err.message !== 'UNAUTHORIZED') showCostFeedback(err.message, true);
+    });
+  } else {
+    if (costsPanel) costsPanel.classList.add('hidden');
+    dashboardPanel.classList.remove('hidden');
+  }
+}
+
+function makeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
+}
+
+function entryTypeLabel(t) {
+  if (t === 'isgaliye') return 'İşgaliye';
+  if (t === 'hediye_karti') return 'Hediye Kartı';
+  if (t === 'ev_sarji') return 'Ev AC';
+  return 'Şarj';
+}
+
+function entryTypePillClass(t) {
+  if (t === 'isgaliye') return 'pill pill-warn';
+  if (t === 'hediye_karti') return 'pill pill-ok';
+  if (t === 'ev_sarji') return 'pill pill-ok';
+  return 'pill pill-accent';
+}
+
+function fillSettingsForm(settings) {
+  if (!settings) return;
+  const elHome = document.getElementById('set-home-enabled');
+  const elGifts = document.getElementById('set-include-gifts');
+  const elIdle = document.getElementById('set-include-idle');
+  const elTariff = document.getElementById('set-home-tariff');
+  const elLoss = document.getElementById('set-home-loss');
+  const elFallback = document.getElementById('set-fallback-rate');
+  if (elHome) elHome.checked = Boolean(settings.homeChargingEnabled);
+  if (elGifts) elGifts.checked = Boolean(settings.includeGiftCards);
+  if (elIdle) elIdle.checked = Boolean(settings.includeIdleFees);
+  if (elTariff) elTariff.value = String(settings.homeTariffTryPerKwh ?? 2.59);
+  if (elLoss) elLoss.value = String(settings.homeAcLossPct ?? 10);
+  if (elFallback) elFallback.value = String(settings.fallbackTryPerKwh ?? 9.5);
+}
+
+async function loadCosts() {
+  const data = await apiGet(`/api/v1/costs?days=${encodeURIComponent(costDaysParam)}`);
+  fillSettingsForm(data.settings);
+
+  const life = data.lifetime || {};
+  const period = data.period || {};
+
+  // KPI cards
+  if (costKpiGrid) {
+    costKpiGrid.innerHTML = '';
+    const cards = [
+      {
+        label: 'Toplam Maliyet',
+        value: fmtTry(life.totalTry),
+        sub: `${life.invoiceCount || 0} fatura · ${fmtNum(life.totalKwh, 1)} kWh`,
+      },
+      {
+        label: 'Gerçek TL / km',
+        value: life.costPerKmTry !== null && life.costPerKmTry !== undefined ? `${fmtNum(life.costPerKmTry, 2)} TL/km` : '—',
+        sub: life.avgKwhPer100Km ? `Ort. ${fmtNum(life.avgKwhPer100Km, 1)} kWh/100 km` : 'Kilometre verisi bekleniyor',
+      },
+      {
+        label: 'Ort. Birim Fiyat',
+        value: life.blendedTryPerKwh !== null && life.blendedTryPerKwh !== undefined ? `${fmtNum(life.blendedTryPerKwh, 2)} TL/kWh` : `${fmtNum(period.effectiveTryPerKwh, 2)} TL/kWh`,
+        sub: life.idleFeesTry > 0 ? `İşgaliye: ${fmtTry(life.idleFeesTry)}` : 'İşgaliye yok',
+      },
+      {
+        label: costDaysParam === 'all' ? 'Dönem Tahmini (Tümü)' : `Son ${costDaysParam} Gün Tahmini`,
+        value: fmtTry(period.estimatedCostTry),
+        sub: `${fmtNum(period.distanceKm, 0)} km · ${fmtNum(period.consumedKwh, 1)} kWh`,
+      },
+    ];
+    for (const c of cards) {
+      const tile = makeEl('div', 'metric-tile');
+      tile.appendChild(makeEl('span', 'metric-label', c.label));
+      tile.appendChild(makeEl('strong', '', c.value));
+      tile.appendChild(makeEl('small', 'muted', c.sub));
+      costKpiGrid.appendChild(tile);
+    }
+  }
+
+  if (costOdoBadge) {
+    const srcLabel = data.odometerSource === 'live_cloud' ? 'Canlı Bulut' : data.odometerSource === 'anchor' ? 'JSON Çapası' : 'Yok';
+    costOdoBadge.textContent = data.currentOdometerKm
+      ? `${fmtNum(data.currentOdometerKm, 0)} km (${srcLabel})`
+      : 'Kilometre yok';
+  }
+
+  // Daily breakdown table
+  if (costDailyList) {
+    costDailyList.innerHTML = '';
+    const daily = Array.isArray(data.daily) ? data.daily : [];
+    if (daily.length === 0) {
+      costDailyList.appendChild(makeEl('div', 'empty-state', 'Seçili dönemde günlük tüketim veya fatura kaydı yok.'));
+    } else {
+      const table = makeEl('table', 'cost-table');
+      const thead = makeEl('thead');
+      const hr = makeEl('tr');
+      for (const h of [
+        { t: 'Tarih', c: '' },
+        { t: 'Mesafe', c: 'num' },
+        { t: 'Enerji', c: 'num' },
+        { t: 'Tahmini TL', c: 'num' },
+        { t: 'Fatura TL', c: 'num' },
+      ]) {
+        hr.appendChild(makeEl('th', h.c, h.t));
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+      const tbody = makeEl('tbody');
+      for (const d of daily) {
+        const tr = makeEl('tr');
+        tr.appendChild(makeEl('td', '', d.date));
+        tr.appendChild(makeEl('td', 'num', d.distanceKm > 0 ? `${fmtNum(d.distanceKm, 1)} km` : '—'));
+        const kwhLabel = d.consumedKwh > 0
+          ? `${fmtNum(d.consumedKwh, 1)} kWh${d.kwhSource === 'estimated' ? '*' : ''}`
+          : '—';
+        tr.appendChild(makeEl('td', 'num', kwhLabel));
+        tr.appendChild(makeEl('td', 'num', d.estimatedCostTry > 0 ? fmtTry(d.estimatedCostTry) : '—'));
+        tr.appendChild(makeEl('td', 'num', d.invoicedTry > 0 ? fmtTry(d.invoicedTry) : '—'));
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      costDailyList.appendChild(table);
+    }
+  }
+
+  // Provider breakdown
+  const providers = Array.isArray(data.providers) ? data.providers : [];
+  if (costProviderBadge) costProviderBadge.textContent = `${providers.length} sağlayıcı`;
+  if (costProviderList) {
+    costProviderList.innerHTML = '';
+    if (providers.length === 0) {
+      costProviderList.appendChild(makeEl('div', 'empty-state', 'Henüz fatura verisi yok.'));
+    } else {
+      const maxTry = Math.max(...providers.map((p) => Number(p.totalTry || 0)), 1);
+      for (const p of providers) {
+        const row = makeEl('div', 'provider-row');
+        const head = makeEl('div', 'provider-row-head');
+        head.appendChild(makeEl('strong', '', `${p.provider} (${p.count})`));
+        const rightText = `${fmtTry(p.totalTry)} · ${p.avgTryPerKwh ? `${fmtNum(p.avgTryPerKwh, 2)} TL/kWh` : '—'}`;
+        head.appendChild(makeEl('span', 'muted', rightText));
+        row.appendChild(head);
+        const track = makeEl('div', 'provider-bar-track');
+        const fill = makeEl('div', 'provider-bar-fill');
+        fill.style.width = `${Math.max(4, Math.round((Number(p.totalTry || 0) / maxTry) * 100))}%`;
+        track.appendChild(fill);
+        row.appendChild(track);
+        costProviderList.appendChild(row);
+      }
+    }
+  }
+
+  // Invoices list
+  const invoices = Array.isArray(data.invoices) ? data.invoices : [];
+  if (costInvoiceBadge) costInvoiceBadge.textContent = `${invoices.length} kayıt`;
+  if (costInvoiceList) {
+    costInvoiceList.innerHTML = '';
+    if (invoices.length === 0) {
+      costInvoiceList.appendChild(makeEl('div', 'empty-state', 'Henüz şarj faturası yüklenmedi.'));
+    } else {
+      const table = makeEl('table', 'cost-table');
+      const thead = makeEl('thead');
+      const hr = makeEl('tr');
+      for (const h of [
+        { t: 'Tarih', c: '' },
+        { t: 'Sağlayıcı', c: '' },
+        { t: 'Tür', c: '' },
+        { t: 'Fatura No', c: '' },
+        { t: 'kWh', c: 'num' },
+        { t: 'Tutar', c: 'num' },
+        { t: 'Birim', c: 'num' },
+        { t: '', c: 'num' },
+      ]) {
+        hr.appendChild(makeEl('th', h.c, h.t));
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+      const tbody = makeEl('tbody');
+      for (const inv of invoices) {
+        const tr = makeEl('tr');
+        tr.appendChild(makeEl('td', '', inv.chargedDate || 'Belirsiz'));
+        tr.appendChild(makeEl('td', '', inv.provider));
+        const typeTd = makeEl('td');
+        typeTd.appendChild(makeEl('span', entryTypePillClass(inv.entryType), entryTypeLabel(inv.entryType)));
+        tr.appendChild(typeTd);
+        tr.appendChild(makeEl('td', 'muted', inv.invoiceNo || '—'));
+        tr.appendChild(makeEl('td', 'num', inv.kwh > 0 ? fmtNum(inv.kwh, 2) : '—'));
+        tr.appendChild(makeEl('td', 'num', fmtTry(inv.totalTry)));
+        tr.appendChild(makeEl('td', 'num', inv.unitPriceTry ? `${fmtNum(inv.unitPriceTry, 2)}` : '—'));
+        const actTd = makeEl('td', 'num');
+        const delBtn = makeEl('button', 'btn-del', 'Sil');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', async () => {
+          if (!confirm(`${inv.provider} (${fmtTry(inv.totalTry)}) kaydı silinsin mi?`)) return;
+          try {
+            await apiDelete(`/api/v1/invoices/${encodeURIComponent(inv.id)}`);
+            showCostFeedback('Fatura silindi.');
+            await loadCosts();
+          } catch (err) {
+            if (err.message !== 'UNAUTHORIZED') showCostFeedback(err.message, true);
+          }
+        });
+        actTd.appendChild(delBtn);
+        tr.appendChild(actTd);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      costInvoiceList.appendChild(table);
+    }
+  }
+
+  // Auto-detected charging sessions
+  const sessions = Array.isArray(data.chargingSessions) ? data.chargingSessions : [];
+  if (costSessionsCard && costSessionList && costSessionBadge) {
+    if (sessions.length === 0) {
+      costSessionsCard.classList.add('hidden');
+    } else {
+      costSessionsCard.classList.remove('hidden');
+      costSessionBadge.textContent = `${sessions.length} oturum`;
+      costSessionList.innerHTML = '';
+      const table = makeEl('table', 'cost-table');
+      const thead = makeEl('thead');
+      const hr = makeEl('tr');
+      for (const h of [
+        { t: 'Tarih', c: '' },
+        { t: 'SoC', c: 'num' },
+        { t: 'Tahmini kWh', c: 'num' },
+        { t: 'Maks. kW', c: 'num' },
+        { t: 'Durum', c: '' },
+      ]) {
+        hr.appendChild(makeEl('th', h.c, h.t));
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+      const tbody = makeEl('tbody');
+      for (const s of sessions) {
+        const tr = makeEl('tr');
+        tr.appendChild(makeEl('td', '', s.chargedDate));
+        tr.appendChild(makeEl('td', 'num', `${s.socStart ?? '?'}% → ${s.socEnd ?? '?'}%`));
+        tr.appendChild(makeEl('td', 'num', `${fmtNum(s.estimatedKwh, 1)} kWh`));
+        tr.appendChild(makeEl('td', 'num', s.maxPowerKw ? `${fmtNum(s.maxPowerKw, 1)} kW` : '—'));
+        const stTd = makeEl('td');
+        if (s.isHome) {
+          stTd.appendChild(makeEl('span', 'pill pill-ok', `Ev AC · ${fmtTry(s.estimatedCostTry)}`));
+        } else if (s.matchedInvoiceId) {
+          stTd.appendChild(makeEl('span', 'pill pill-ok', 'Fatura eşleşti'));
+        } else {
+          stTd.appendChild(makeEl('span', 'pill pill-warn', 'Fatura bekleniyor'));
+        }
+        tr.appendChild(stTd);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      costSessionList.appendChild(table);
+    }
+  }
+}
+
 authForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const entered = tokenInput.value.trim();
@@ -763,6 +1117,147 @@ authForm.addEventListener('submit', async (ev) => {
     }
   }
 });
+
+if (tabTrips) tabTrips.addEventListener('click', () => switchView('trips'));
+if (tabCosts) tabCosts.addEventListener('click', () => switchView('costs'));
+
+document.querySelectorAll('.pill-btn[data-days]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    costDaysParam = btn.getAttribute('data-days') || '30';
+    document.querySelectorAll('.pill-btn[data-days]').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    loadCosts().catch((err) => {
+      if (err.message !== 'UNAUTHORIZED') showCostFeedback(err.message, true);
+    });
+  });
+});
+
+const btnCostImport = document.getElementById('btn-cost-import');
+const btnCostAdd = document.getElementById('btn-cost-add');
+const btnCostSettings = document.getElementById('btn-cost-settings');
+const btnCloseImport = document.getElementById('btn-close-import');
+const btnCloseAdd = document.getElementById('btn-close-add');
+const btnCloseSettings = document.getElementById('btn-close-settings');
+const costJsonFile = document.getElementById('cost-json-file');
+const costJsonTextarea = document.getElementById('cost-json-textarea');
+const btnSubmitImport = document.getElementById('btn-submit-import');
+
+if (btnCostImport) {
+  btnCostImport.addEventListener('click', () => {
+    const wasHidden = costImportBox.classList.contains('hidden');
+    hideCostDrawers();
+    if (wasHidden) costImportBox.classList.remove('hidden');
+  });
+}
+if (btnCostAdd) {
+  btnCostAdd.addEventListener('click', () => {
+    const wasHidden = costAddForm.classList.contains('hidden');
+    hideCostDrawers();
+    if (wasHidden) {
+      const dateInput = document.getElementById('inv-date');
+      if (dateInput && !dateInput.value) dateInput.value = new Date().toISOString().slice(0, 10);
+      costAddForm.classList.remove('hidden');
+    }
+  });
+}
+if (btnCostSettings) {
+  btnCostSettings.addEventListener('click', () => {
+    const wasHidden = costSettingsForm.classList.contains('hidden');
+    hideCostDrawers();
+    if (wasHidden) costSettingsForm.classList.remove('hidden');
+  });
+}
+if (btnCloseImport) btnCloseImport.addEventListener('click', hideCostDrawers);
+if (btnCloseAdd) btnCloseAdd.addEventListener('click', hideCostDrawers);
+if (btnCloseSettings) btnCloseSettings.addEventListener('click', hideCostDrawers);
+
+if (costJsonFile) {
+  costJsonFile.addEventListener('change', async () => {
+    const file = costJsonFile.files && costJsonFile.files[0];
+    if (!file) return;
+    const text = await file.text();
+    if (costJsonTextarea) costJsonTextarea.value = text;
+  });
+}
+
+if (btnSubmitImport) {
+  btnSubmitImport.addEventListener('click', async () => {
+    const raw = (costJsonTextarea ? costJsonTextarea.value : '').trim();
+    if (!raw) {
+      showCostFeedback('Lütfen bir JSON dosyası seçin veya içerik yapıştırın.', true);
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      showCostFeedback('Geçersiz JSON biçimi.', true);
+      return;
+    }
+    btnSubmitImport.disabled = true;
+    try {
+      const res = await apiPost('/api/v1/invoices', parsed);
+      const r = res.result || {};
+      showCostFeedback(
+        `İçe aktarıldı: ${r.inserted || 0} yeni, ${r.updated || 0} güncellenen fatura, ${r.anchorsUpserted || 0} kilometre çapası.`
+      );
+      if (costJsonTextarea) costJsonTextarea.value = '';
+      if (costJsonFile) costJsonFile.value = '';
+      hideCostDrawers();
+      await loadCosts();
+    } catch (err) {
+      if (err.message !== 'UNAUTHORIZED') showCostFeedback(err.message, true);
+    } finally {
+      btnSubmitImport.disabled = false;
+    }
+  });
+}
+
+if (costAddForm) {
+  costAddForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = {
+      tarih: document.getElementById('inv-date').value,
+      saglayici: document.getElementById('inv-provider').value.trim(),
+      tur: document.getElementById('inv-type').value,
+      fatura_no: document.getElementById('inv-no').value.trim(),
+      kwh: Number(document.getElementById('inv-kwh').value),
+      tutar_tl: Number(document.getElementById('inv-try').value),
+      kaynak: document.getElementById('inv-note').value.trim() || 'Web paneli',
+    };
+    try {
+      await apiPost('/api/v1/invoices', body);
+      showCostFeedback('Fatura kaydı eklendi.');
+      costAddForm.reset();
+      hideCostDrawers();
+      await loadCosts();
+    } catch (err) {
+      if (err.message !== 'UNAUTHORIZED') showCostFeedback(err.message, true);
+    }
+  });
+}
+
+if (costSettingsForm) {
+  costSettingsForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = {
+      homeChargingEnabled: document.getElementById('set-home-enabled').checked,
+      includeGiftCards: document.getElementById('set-include-gifts').checked,
+      includeIdleFees: document.getElementById('set-include-idle').checked,
+      homeTariffTryPerKwh: Number(document.getElementById('set-home-tariff').value),
+      homeAcLossPct: Number(document.getElementById('set-home-loss').value),
+      fallbackTryPerKwh: Number(document.getElementById('set-fallback-rate').value),
+    };
+    try {
+      await apiPost('/api/v1/costs/settings', body);
+      showCostFeedback('Tarife ayarları kaydedildi.');
+      hideCostDrawers();
+      await loadCosts();
+    } catch (err) {
+      if (err.message !== 'UNAUTHORIZED') showCostFeedback(err.message, true);
+    }
+  });
+}
 
 if (btnDriveWatch) {
   btnDriveWatch.addEventListener('click', async () => {
@@ -782,7 +1277,8 @@ if (btnDriveWatch) {
 }
 
 btnRefresh.addEventListener('click', () => {
-  loadTrips().catch((err) => {
+  const task = activeView === 'costs' ? loadCosts() : loadTrips();
+  task.catch((err) => {
     if (err.message !== 'UNAUTHORIZED') alert(err.message);
   });
 });

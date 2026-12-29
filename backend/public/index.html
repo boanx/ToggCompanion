@@ -54,6 +54,12 @@
       <div id="vehicle-strip-grid" class="vehicle-strip-grid"></div>
     </section>
 
+    <!-- Görünüm Sekmeleri -->
+    <nav id="view-tabs" class="view-tabs hidden" role="tablist" aria-label="Panel sekmeleri">
+      <button id="tab-trips" type="button" class="view-tab active" role="tab" aria-selected="true">Yolculuklar</button>
+      <button id="tab-costs" type="button" class="view-tab" role="tab" aria-selected="false">Maliyet ve Faturalar</button>
+    </nav>
+
     <main id="dashboard-panel" class="dashboard-grid hidden">
       <section class="card list-panel">
         <div class="panel-header">
@@ -124,6 +130,152 @@
         </div>
       </section>
     </main>
+
+    <!-- Tüketim Maliyeti ve Faturalar Paneli -->
+    <section id="costs-panel" class="costs-panel hidden">
+      <div class="card costs-toolbar">
+        <div class="period-pills" role="group" aria-label="Dönem seçimi">
+          <button type="button" class="pill-btn" data-days="7">7 Gün</button>
+          <button type="button" class="pill-btn active" data-days="30">30 Gün</button>
+          <button type="button" class="pill-btn" data-days="90">90 Gün</button>
+          <button type="button" class="pill-btn" data-days="all">Tümü</button>
+        </div>
+        <div class="costs-actions">
+          <button id="btn-cost-import" type="button" class="btn btn-outline">JSON İçe Aktar</button>
+          <button id="btn-cost-add" type="button" class="btn btn-primary">+ Fatura Ekle</button>
+          <button id="btn-cost-settings" type="button" class="btn btn-ghost">Tarife Ayarları</button>
+        </div>
+      </div>
+
+      <div id="costs-feedback" class="cost-feedback hidden"></div>
+
+      <!-- Inline Form: JSON İçe Aktar -->
+      <div id="cost-import-box" class="card inline-drawer hidden">
+        <div class="panel-header">
+          <h3>Haftalık veya Tekil Fatura JSON İçe Aktar</h3>
+          <button id="btn-close-import" type="button" class="btn btn-ghost">Kapat</button>
+        </div>
+        <p class="muted small-note">
+          Drive'daki <code>sarj_kumulatif_haftalik_*.json</code> veya tekil fatura JSON dosyasını seçin ya da yapıştırın. Aynı fatura numarası tekrar yüklenirse çift kayıt oluşmaz.
+        </p>
+        <div class="form-row">
+          <input id="cost-json-file" type="file" accept=".json,application/json" />
+        </div>
+        <textarea id="cost-json-textarea" rows="6" placeholder='{"sarj_kayitlari": [...], "hediye_kartlari": [...]}'></textarea>
+        <div class="drawer-footer">
+          <button id="btn-submit-import" type="button" class="btn btn-primary">Yükle ve Eşleştir</button>
+        </div>
+      </div>
+
+      <!-- Inline Form: + Fatura Ekle -->
+      <form id="cost-add-form" class="card inline-drawer hidden">
+        <div class="panel-header">
+          <h3>Yeni Fatura / Şarj Kaydı Ekle</h3>
+          <button id="btn-close-add" type="button" class="btn btn-ghost">Kapat</button>
+        </div>
+        <div class="form-grid">
+          <label>Tarih
+            <input id="inv-date" type="date" required />
+          </label>
+          <label>Sağlayıcı
+            <input id="inv-provider" type="text" placeholder="Trugo, Zeplin, ZES..." required />
+          </label>
+          <label>Tür
+            <select id="inv-type">
+              <option value="sarj">Şarj</option>
+              <option value="isgaliye">İşgaliye</option>
+              <option value="hediye_karti">Hediye Kartı</option>
+              <option value="ev_sarji">Ev Şarjı (AC)</option>
+            </select>
+          </label>
+          <label>Fatura No (opsiyonel)
+            <input id="inv-no" type="text" placeholder="TAA2026..." />
+          </label>
+          <label>Enerji (kWh)
+            <input id="inv-kwh" type="number" step="0.001" min="0" value="0" required />
+          </label>
+          <label>Tutar (TL)
+            <input id="inv-try" type="number" step="0.01" min="0" required />
+          </label>
+        </div>
+        <label class="full-label">Not (opsiyonel)
+          <input id="inv-note" type="text" placeholder="Manuel giriş" />
+        </label>
+        <div class="drawer-footer">
+          <button type="submit" class="btn btn-primary">Kaydet</button>
+        </div>
+      </form>
+
+      <!-- Inline Form: Tarife & Gelecek Ev Şarjı Ayarları -->
+      <form id="cost-settings-form" class="card inline-drawer hidden">
+        <div class="panel-header">
+          <h3>Tarife ve Ev Şarjı Ayarları</h3>
+          <button id="btn-close-settings" type="button" class="btn btn-ghost">Kapat</button>
+        </div>
+        <div class="form-grid">
+          <label class="checkbox-label">
+            <input id="set-home-enabled" type="checkbox" />
+            Ev Şarjı (AC) otomatik hesaplama etkin
+          </label>
+          <label class="checkbox-label">
+            <input id="set-include-gifts" type="checkbox" checked />
+            Hediye kartlarını toplama dahil et
+          </label>
+          <label class="checkbox-label">
+            <input id="set-include-idle" type="checkbox" checked />
+            İşgaliye ücretlerini toplama dahil et
+          </label>
+          <label>Ev AC Tarifesi (TL/kWh)
+            <input id="set-home-tariff" type="number" step="0.01" min="0" value="2.59" />
+          </label>
+          <label>AC Şarj Kaybı (%)
+            <input id="set-home-loss" type="number" step="0.5" min="0" max="40" value="10" />
+          </label>
+          <label>Fatura Yokken Varsayılan TL/kWh
+            <input id="set-fallback-rate" type="number" step="0.01" min="0.1" value="9.50" />
+          </label>
+        </div>
+        <div class="drawer-footer">
+          <button type="submit" class="btn btn-primary">Ayarları Kaydet</button>
+        </div>
+      </form>
+
+      <div id="cost-kpi-grid" class="metrics-grid cost-kpis"></div>
+
+      <div class="costs-grid">
+        <section class="card">
+          <div class="panel-header">
+            <h2>Günlük Tüketim ve Maliyet</h2>
+            <span id="cost-odo-badge" class="pill pill-muted">—</span>
+          </div>
+          <div id="cost-daily-list" class="cost-table-wrap"></div>
+        </section>
+
+        <section class="card">
+          <div class="panel-header">
+            <h2>Sağlayıcı Karşılaştırması</h2>
+            <span id="cost-provider-badge" class="pill pill-accent">—</span>
+          </div>
+          <div id="cost-provider-list" class="provider-list"></div>
+        </section>
+      </div>
+
+      <section class="card costs-section-gap">
+        <div class="panel-header">
+          <h2>Şarj Faturaları</h2>
+          <span id="cost-invoice-badge" class="pill pill-muted">0 fatura</span>
+        </div>
+        <div id="cost-invoice-list" class="cost-table-wrap"></div>
+      </section>
+
+      <section id="cost-sessions-card" class="card costs-section-gap hidden">
+        <div class="panel-header">
+          <h2>Otomatik Algılanan Şarj Oturumları</h2>
+          <span id="cost-session-badge" class="pill pill-muted">0 oturum</span>
+        </div>
+        <div id="cost-session-list" class="cost-table-wrap"></div>
+      </section>
+    </section>
   </div>
   <script type="module" src="/app.js"></script>
 </body>

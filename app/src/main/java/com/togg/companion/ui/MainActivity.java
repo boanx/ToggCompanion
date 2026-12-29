@@ -530,6 +530,10 @@ public final class MainActivity extends Activity {
         if (btnOpenTripHistory != null) {
             btnOpenTripHistory.setOnClickListener(v -> startActivity(new Intent(this, TripHistoryActivity.class)));
         }
+        View btnOpenCostTracking = findViewById(R.id.btn_open_cost_tracking);
+        if (btnOpenCostTracking != null) {
+            btnOpenCostTracking.setOnClickListener(v -> startActivity(new Intent(this, CostTrackingActivity.class)));
+        }
 
         // Page 7: Konum & Park
         tvParkAddress = findViewById(R.id.tv_park_address);
@@ -3377,6 +3381,12 @@ public final class MainActivity extends Activity {
         if (tripHistoryBtn != null) {
             tripHistoryBtn.setOnClickListener(v -> {
                 dialogInstance.dismiss(); startActivity(new Intent(this, TripHistoryActivity.class));
+            });
+        }
+        View costTrackingBtn = dialogView.findViewById(R.id.btn_settings_cost_tracking);
+        if (costTrackingBtn != null) {
+            costTrackingBtn.setOnClickListener(v -> {
+                dialogInstance.dismiss(); startActivity(new Intent(this, CostTrackingActivity.class));
             });
         }
         View openTrumoreBtn = dialogView.findViewById(R.id.btn_settings_open_trumore);

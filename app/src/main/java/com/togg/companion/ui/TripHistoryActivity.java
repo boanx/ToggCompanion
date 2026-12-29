@@ -117,10 +117,17 @@ public final class TripHistoryActivity extends Activity {
         title.setPadding(dp(12), 0, dp(8), 0);
         topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        Button btnCost = styledOutlineButton("Maliyet", R.color.accent_togg);
+        btnCost.setTextSize(12f);
+        btnCost.setOnClickListener(v -> startActivity(new Intent(this, CostTrackingActivity.class)));
+        LinearLayout.LayoutParams costLp = new LinearLayout.LayoutParams(dp(74), dp(40));
+        costLp.setMarginEnd(dp(6));
+        topBar.addView(btnCost, costLp);
+
         Button btnConfig = styledOutlineButton("Ayarlar", R.color.accent_togg);
         btnConfig.setTextSize(12.5f);
         btnConfig.setOnClickListener(v -> showBackendSettingsDialog());
-        topBar.addView(btnConfig, new LinearLayout.LayoutParams(dp(84), dp(40)));
+        topBar.addView(btnConfig, new LinearLayout.LayoutParams(dp(78), dp(40)));
 
         outer.addView(topBar);
 

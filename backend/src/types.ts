@@ -274,3 +274,138 @@ export interface ResidualDistributionSummary {
   jarqueBera: number | null;
   residuals: number[];
 }
+
+export type CostEntryType = 'sarj' | 'isgaliye' | 'hediye_karti' | 'ev_sarji';
+
+export interface CostSettings {
+  homeChargingEnabled: boolean;
+  homeTariffTryPerKwh: number;
+  homeAcLossPct: number;
+  homeLat: number | null;
+  homeLon: number | null;
+  homeRadiusM: number;
+  fallbackTryPerKwh: number;
+  includeGiftCards: boolean;
+  includeIdleFees: boolean;
+  updatedAtMs: number;
+}
+
+export interface ChargingInvoiceRecord {
+  id: string;
+  dedupKey: string;
+  invoiceNo: string;
+  chargedDate: string | null;
+  chargedAtMs: number | null;
+  provider: string;
+  entryType: CostEntryType;
+  kwh: number;
+  totalTry: number;
+  unitPriceTry: number | null;
+  pdfAvailable: boolean;
+  sourceNote: string;
+  odometerKm: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ChargingSessionRecord {
+  id: string;
+  sourceKey: string;
+  startedMeasuredAtMs: number;
+  endedMeasuredAtMs: number;
+  chargedDate: string;
+  odometerKm: number | null;
+  socStart: number | null;
+  socEnd: number | null;
+  estimatedKwh: number;
+  maxPowerKw: number | null;
+  latitude: number | null;
+  longitude: number | null;
+  isHome: boolean;
+  matchedInvoiceId: string | null;
+  estimatedCostTry: number | null;
+  createdAtMs: number;
+}
+
+export interface DailyCostEntry {
+  date: string;
+  startOdometerKm: number | null;
+  endOdometerKm: number | null;
+  distanceKm: number;
+  tripCount: number;
+  consumedKwh: number;
+  kwhSource: 'trips' | 'estimated' | 'none';
+  estimatedCostTry: number;
+  estimatedCostPerKmTry: number | null;
+  invoicedTry: number;
+  invoicedKwh: number;
+  invoiceCount: number;
+}
+
+export interface ProviderCostSummary {
+  provider: string;
+  count: number;
+  totalKwh: number;
+  totalTry: number;
+  avgTryPerKwh: number | null;
+}
+
+export interface CostOverviewPayload {
+  settings: CostSettings;
+  currentOdometerKm: number | null;
+  odometerSource: 'live_cloud' | 'anchor' | 'none';
+  lifetime: {
+    invoiceCount: number;
+    giftCardCount: number;
+    totalKwh: number;
+    totalTry: number;
+    totalTryExclIdle: number;
+    idleFeesTry: number;
+    giftCardsTry: number;
+    giftCardsKwh: number;
+    blendedTryPerKwh: number | null;
+    avgKwhPer100Km: number | null;
+    costPerKmTry: number | null;
+    costPerKmExclIdleTry: number | null;
+    currentOdometerKm: number | null;
+  };
+  period: {
+    days: number;
+    distanceKm: number;
+    consumedKwh: number;
+    estimatedCostTry: number;
+    estimatedCostPerKmTry: number | null;
+    invoicedTry: number;
+    invoicedKwh: number;
+    invoiceCount: number;
+    effectiveTryPerKwh: number;
+  };
+  daily: DailyCostEntry[];
+  providers: ProviderCostSummary[];
+  invoices: ChargingInvoiceRecord[];
+  chargingSessions: ChargingSessionRecord[];
+}
+
+export interface InvoiceIngestResult {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  totalProcessed: number;
+  anchorsUpserted: number;
+  matchedSessions: number;
+}
+
+export interface ActiveChargeState {
+  startedMeasuredAtMs: number;
+  lastMeasuredAtMs: number;
+  socStart: number | null;
+  socLast: number | null;
+  energyStartKwh: number | null;
+  energyLastKwh: number | null;
+  capacityKwh: number | null;
+  maxPowerKw: number | null;
+  odometerKm: number | null;
+  latitude: number | null;
+  longitude: number | null;
+}
+

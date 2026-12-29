@@ -22,8 +22,15 @@ import {
   setDriveWatchMode,
 } from './polling/polling-engine.ts';
 import { CONSUMPTION_MODEL_VERSION } from './model/consumption-model.ts';
+import {
+  deleteInvoiceById,
+  getCostOverview,
+  ingestInvoicesPayload,
+  saveCostSettings,
+} from './costs/cost-tracker.ts';
 
 const MAX_CONFIG_BODY_BYTES = 16_384;
+const MAX_INVOICE_BODY_BYTES = 262_144;
 const MANUAL_POLL_COOLDOWN_MS = 15_000;
 
 export interface ScheduledController {
@@ -200,6 +207,9 @@ export async function handleFetch(
     const isAbrpPath = url.pathname === '/api/v1/abrp';
     const isDriveWatchPath = url.pathname === '/api/v1/drive-watch';
     const isAbrpSendNowPath = url.pathname === '/api/v1/abrp/send-now';
+    const isInvoicesPath = url.pathname === '/api/v1/invoices';
+    const isInvoiceItemPath = url.pathname.startsWith('/api/v1/invoices/');
+    const isCostSettingsPath = url.pathname === '/api/v1/costs/settings';
 
     if (isConfigPath || isAbrpPath) {
       if (request.method !== 'POST' && request.method !== 'DELETE') {
@@ -208,10 +218,17 @@ export async function handleFetch(
           405
         );
       }
-    } else if (isDriveWatchPath || isAbrpSendNowPath) {
+    } else if (isDriveWatchPath || isAbrpSendNowPath || isInvoicesPath || isCostSettingsPath) {
       if (request.method !== 'POST') {
         return jsonResponse(
           { error: 'Bu uç nokta yalnızca POST isteklerini kabul eder.' },
+          405
+        );
+      }
+    } else if (isInvoiceItemPath) {
+      if (request.method !== 'DELETE') {
+        return jsonResponse(
+          { error: 'Bu uç nokta yalnızca DELETE isteklerini kabul eder.' },
           405
         );
       }
@@ -566,6 +583,103 @@ export async function handleFetch(
         driveWatch,
         abrp,
       });
+    }
+
+    if (url.pathname === '/api/v1/costs' && request.method === 'GET') {
+      const rawDays = (url.searchParams.get('days') ?? '30').trim().toLowerCase();
+      const days =
+        rawDays === 'all' ? 3650 : Number.isFinite(Number(rawDays)) ? Number(rawDays) : 30;
+      const overview = await getCostOverview(env.DB, days, Date.now());
+      return jsonResponse(overview);
+    }
+
+    if (isInvoicesPath && request.method === 'POST') {
+      try {
+        const body = await readBoundedRequestJson(request, MAX_INVOICE_BODY_BYTES);
+        const result = await ingestInvoicesPayload(env.DB, body, Date.now());
+        if (result.totalProcessed === 0 && result.anchorsUpserted === 0) {
+          return jsonResponse(
+            {
+              error: 'Geçerli fatura veya kilometre kaydı bulunamadı. JSON biçimini kontrol edin.',
+              result,
+            },
+            400
+          );
+        }
+        return jsonResponse({ ok: true, result });
+      } catch (err) {
+        if (err instanceof ToggCloudHttpError) {
+          return jsonResponse(
+            { error: err.message, code: err.code },
+            mapConfigErrorStatus(err)
+          );
+        }
+        return jsonResponse({ error: 'Faturalar kaydedilirken hata oluştu.' }, 500);
+      }
+    }
+
+    if (isInvoiceItemPath && request.method === 'DELETE') {
+      const invoiceId = decodeURIComponent(url.pathname.slice('/api/v1/invoices/'.length)).trim();
+      if (!invoiceId) {
+        return jsonResponse({ error: 'Fatura kimliği eksik.' }, 400);
+      }
+      const deleted = await deleteInvoiceById(env.DB, invoiceId);
+      if (!deleted) {
+        return jsonResponse({ error: 'Fatura kaydı bulunamadı.' }, 404);
+      }
+      return jsonResponse({ ok: true, deletedId: invoiceId });
+    }
+
+    if (isCostSettingsPath && request.method === 'POST') {
+      try {
+        const body = await readBoundedRequestJson(request);
+        const patch = {
+          homeChargingEnabled:
+            typeof body.homeChargingEnabled === 'boolean' ? body.homeChargingEnabled : undefined,
+          homeTariffTryPerKwh:
+            typeof body.homeTariffTryPerKwh === 'number' && Number.isFinite(body.homeTariffTryPerKwh)
+              ? body.homeTariffTryPerKwh
+              : undefined,
+          homeAcLossPct:
+            typeof body.homeAcLossPct === 'number' && Number.isFinite(body.homeAcLossPct)
+              ? body.homeAcLossPct
+              : undefined,
+          homeLat:
+            body.homeLat === null
+              ? null
+              : typeof body.homeLat === 'number' && Number.isFinite(body.homeLat)
+                ? body.homeLat
+                : undefined,
+          homeLon:
+            body.homeLon === null
+              ? null
+              : typeof body.homeLon === 'number' && Number.isFinite(body.homeLon)
+                ? body.homeLon
+                : undefined,
+          homeRadiusM:
+            typeof body.homeRadiusM === 'number' && Number.isFinite(body.homeRadiusM)
+              ? body.homeRadiusM
+              : undefined,
+          fallbackTryPerKwh:
+            typeof body.fallbackTryPerKwh === 'number' && Number.isFinite(body.fallbackTryPerKwh)
+              ? body.fallbackTryPerKwh
+              : undefined,
+          includeGiftCards:
+            typeof body.includeGiftCards === 'boolean' ? body.includeGiftCards : undefined,
+          includeIdleFees:
+            typeof body.includeIdleFees === 'boolean' ? body.includeIdleFees : undefined,
+        };
+        const settings = await saveCostSettings(env.DB, patch, Date.now());
+        return jsonResponse({ ok: true, settings });
+      } catch (err) {
+        if (err instanceof ToggCloudHttpError) {
+          return jsonResponse(
+            { error: err.message, code: err.code },
+            mapConfigErrorStatus(err)
+          );
+        }
+        return jsonResponse({ error: 'Maliyet ayarları kaydedilemedi.' }, 500);
+      }
     }
 
     return jsonResponse({ error: 'Bilinmeyen API yolu.' }, 404);

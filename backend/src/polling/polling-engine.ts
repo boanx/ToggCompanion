@@ -16,6 +16,7 @@ import type {
   VehicleQuickSnapshot,
 } from '../types.ts';
 import { maybePushSampleToAbrp } from '../integrations/abrp-sender.ts';
+import { trackChargingSessionSample } from '../costs/cost-tracker.ts';
 import {
   aggregateTripHvacObservations,
   type StoredObservationRow,
@@ -101,6 +102,7 @@ interface PollerStateRow {
   latest_snapshot_json: string | null;
   fast_poll_until_ms?: number | null;
   fast_poll_source?: string | null;
+  active_charge_json?: string | null;
   last_error_code: string | null;
   updated_at_ms: number;
 }
@@ -803,6 +805,15 @@ export async function runScheduledPollTick(
   const nextPollAtMs =
     nowMs + (nextDrivingState === 'DRIVING' ? DRIVING_POLL_INTERVAL_MS : nonDrivingInterval);
 
+  const nextActiveChargeJson = await trackChargingSessionSample(
+    db,
+    stateId,
+    current.active_charge_json ?? null,
+    sample,
+    curOdo ?? prevOdo,
+    nowMs
+  );
+
   const quickSnapshot = buildQuickSnapshot(sample, nextDrivingState, curOdo ?? prevOdo);
 
   await db
@@ -824,6 +835,7 @@ export async function runScheduledPollTick(
            pending_trip_json = ?,
            fast_poll_until_ms = ?,
            fast_poll_source = ?,
+           active_charge_json = ?,
            latest_snapshot_json = ?,
            last_error_code = NULL,
            updated_at_ms = ?
@@ -843,6 +855,7 @@ export async function runScheduledPollTick(
       pendingTripJson,
       nextFastUntil,
       nextFastSource,
+      nextActiveChargeJson,
       JSON.stringify(quickSnapshot),
       nowMs,
       stateId,

@@ -159,6 +159,18 @@
             android:textSize="13sp"
             android:textStyle="bold" />
 
+        <Button
+            android:id="@+id/btn_settings_cost_tracking"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/btn_outline"
+            android:text="Tüketim Maliyeti ve Faturalar"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_togg"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
         <TextView
             android:id="@+id/tv_settings_key_status"
             android:layout_width="match_parent"

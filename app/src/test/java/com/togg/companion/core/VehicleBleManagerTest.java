@@ -98,4 +98,36 @@ public class VehicleBleManagerTest {
         assertFalse(VehicleBleManager.shouldReleaseInBackground(false, false,
                 VehicleBleManager.AccessState.FETCHING_CERTIFICATE, true));
     }
+
+    @Test public void statusPollOnlyRequestsWhenIdleAndStreamQuietForEightSeconds() {
+        assertFalse(VehicleBleManager.shouldRequestStatusPoll(10000L, 9500L, false, false, true));
+        assertFalse(VehicleBleManager.shouldRequestStatusPoll(17999L, 10000L, false, false, true));
+        assertTrue(VehicleBleManager.shouldRequestStatusPoll(18000L, 10000L, false, false, true));
+        assertFalse(VehicleBleManager.shouldRequestStatusPoll(20000L, 10000L, true, false, true));
+        assertFalse(VehicleBleManager.shouldRequestStatusPoll(20000L, 10000L, false, true, true));
+        assertFalse(VehicleBleManager.shouldRequestStatusPoll(20000L, 10000L, false, false, false));
+    }
+
+    @Test public void signedStatusDiagnosticIncludesRawRangeDoorWindowBytesAndCounter() {
+        byte[] payload = new byte[85];
+        payload[0] = 1;
+        payload[1] = 1;
+        payload[2] = 2; // OPEN
+        payload[3] = 0;
+        payload[4] = 1;
+        payload[5] = 0;
+        payload[6] = 0;
+        payload[7] = 0;
+        payload[8] = 1; // FL window raw byte
+        payload[9] = 2;
+        payload[10] = 0;
+        payload[11] = 0;
+        payload[12] = 1;
+        payload[13] = 0;
+        payload[14] = 3; // ON
+        payload[15] = 101;
+        SmartAccessProtocol.SignedStatus signed = SmartAccessProtocol.decodeSignedStatus(payload);
+        String line = VehicleBleManager.formatSignedStatusDiagnostic(signed.status, signed.counter);
+        assertTrue(line.equals("SIGNED_STATUS lock=OPEN trunk=false power=ON range=1/1/1/0 doors=0/1/0/0 win=1/2/0/0 cnt=101"));
+    }
 }

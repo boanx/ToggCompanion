@@ -35,6 +35,7 @@ public final class SmartAccessSession {
     private boolean certificateAccepted, phoneProofAccepted, carProofAccepted, carKeyVerifiedInSession, postCertNudgeSent;
     private volatile boolean ready, closed;
     private volatile SmartAccessProtocol.RawStatus status;
+    private byte[] lastSignedStatusPayload;
     private SmartAccessProtocol.CarCommand command;
     private boolean commandSent, commandAcknowledged, awaitingCarKey, started;
 
@@ -78,7 +79,8 @@ public final class SmartAccessSession {
         closed = true; ready = false; outgoing = null; command = null; incoming.reset(); statusIncoming.reset();
         if (ownNonce != null) Arrays.fill(ownNonce, (byte) 0);
         if (samNonce != null) Arrays.fill(samNonce, (byte) 0);
-        ownNonce = samNonce = null;
+        if (lastSignedStatusPayload != null) Arrays.fill(lastSignedStatusPayload, (byte) 0);
+        ownNonce = samNonce = lastSignedStatusPayload = null;
     }
 
     public void receive(byte[] bytes) {
@@ -88,22 +90,41 @@ public final class SmartAccessSession {
                 throw new IllegalArgumentException("Eksik BLE mesajı.");
             int id = bytes[0] & 255;
             if (id >= 0x10 && id <= 0x14) onRequest(SmartAccessProtocol.decodeRequest(bytes));
-            else {
+            else if (id == SmartAccessProtocol.SAM_APP_STATUS_MSG) {
                 // Unauthenticated status broadcasts cannot establish or abort a session.
-                if (id == SmartAccessProtocol.SAM_APP_STATUS_MSG && !carProofAccepted) return;
-                SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(bytes);
-                SmartAccessProtocol.Reassembler activeReassembler = frame.commandId == SmartAccessProtocol.SAM_APP_STATUS_MSG
-                        ? statusIncoming : incoming;
-                if (frame.block == 1) {
-                    if (activeReassembler.receivedLength() != 0 && !activeReassembler.isComplete())
-                        throw new IllegalArgumentException("Tamamlanmamış BLE mesajıyla çakışan yeni mesaj.");
-                    activeReassembler.reset();
+                if (!carProofAccepted) return;
+                SmartAccessProtocol.Message message;
+                try {
+                    SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(bytes);
+                    if (frame.block == 1) statusIncoming.reset();
+                    message = statusIncoming.accept(frame);
+                } catch (IllegalArgumentException statusFrameError) {
+                    statusIncoming.reset();
+                    // Do not tear down an authenticated session on malformed/spurious 0x26 frames;
+                    // statusAt is unchanged so the 20s freshness gate still fails closed.
+                    if (ready) return;
+                    throw statusFrameError;
                 }
-                SmartAccessProtocol.Message message = activeReassembler.accept(frame);
-                // Only acknowledge the active exchange; status is independently signed.
-                int ackId = frame.commandId == SmartAccessProtocol.SAM_APP_STATUS_MSG
-                        ? SmartAccessProtocol.REQUEST_SAM_APP_STATUS : incomingRequest;
-                byte[] acknowledgment = activeReassembler.acknowledgment(ackId);
+                if (message == null) {
+                    byte[] acknowledgment = statusIncoming.acknowledgment(SmartAccessProtocol.REQUEST_SAM_APP_STATUS);
+                    if (!closed) transport.send(acknowledgment);
+                    return;
+                }
+                statusIncoming.reset();
+                // Live T10F SAM firmware treats [0x14, PACK_COMPLETE, 85, 0] on ch=2415 as a
+                // status read offset/block request and emits a malformed 244-byte block=0 frame.
+                // Never send PACK_COMPLETE after a complete 0x26 status broadcast.
+                Runnable followUp = onMessage(message);
+                if (!closed && followUp != null) followUp.run();
+            } else {
+                SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(bytes);
+                if (frame.block == 1) {
+                    if (incoming.receivedLength() != 0 && !incoming.isComplete())
+                        throw new IllegalArgumentException("Tamamlanmamış BLE mesajıyla çakışan yeni mesaj.");
+                    incoming.reset();
+                }
+                SmartAccessProtocol.Message message = incoming.accept(frame);
+                byte[] acknowledgment = incoming.acknowledgment(incomingRequest);
                 Runnable followUp = message == null ? null : onMessage(message);
                 if (!closed) transport.send(acknowledgment);
                 // The original receiver ACKs validated data before sending its next request/data.
@@ -192,6 +213,9 @@ public final class SmartAccessSession {
                     && (frame.rawJuu == 0 || frame.rawJuu == 1)
                     && (frame.rawIuu == 0
                         || frame.rawIuu == 18 + SmartAccessProtocol.SIGNATURE_LENGTH)) {
+                return;
+            }
+            if (frame.commandId == SmartAccessProtocol.REQUEST_SAM_APP_STATUS) {
                 return;
             }
             throw new IllegalArgumentException("Gönderilmiş mesajı olmayan araç tam mesaj onayı.");
@@ -315,11 +339,15 @@ public final class SmartAccessSession {
             case SmartAccessProtocol.SAM_APP_STATUS_MSG:
                 if (!certificateAccepted || !phoneProofAccepted || !carProofAccepted || carKey.length == 0)
                     throw new GeneralSecurityException("Yetkilendirilmeden araç durumu alındı.");
+                if (ready && lastSignedStatusPayload != null && MessageDigest.isEqual(lastSignedStatusPayload, data)) {
+                    return null;
+                }
                 SmartAccessProtocol.SignedStatus incomingStatus = SmartAccessProtocol.decodeSignedStatus(data);
                 if (!incomingStatus.isNewerThan(counter)
                         || !SmartAccessKeyStore.verify(incomingStatus.signedData(), incomingStatus.signature(), carKey))
                     throw new GeneralSecurityException("Araç durum imzası veya sayacı geçersiz.");
                 if (!certificate.isActiveAt(System.currentTimeMillis())) throw new GeneralSecurityException("Sertifika süresi doldu.");
+                lastSignedStatusPayload = data.clone();
                 counter = incomingStatus.counter; status = incomingStatus.status; statusAt = System.currentTimeMillis();
                 boolean becameReady = !ready; ready = true;
                 boolean commandConfirmed = command != null && commandSent && commandAcknowledged && matches(command, status);

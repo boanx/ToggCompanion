@@ -28,7 +28,9 @@ public class SmartAccessSessionTest {
         assertEquals(1, fixture.events.ready);
         assertEquals(1, fixture.events.statuses);
         assertEquals(SmartAccessProtocol.PowerState.ON, fixture.session.getStatus().vehStat);
-        assertRequest(fixture.events.onlyFrame(), 0x14, 2, 85, 0);
+        // Live T10F trace (2026-12-31 22:14:27): never send [0x14, PACK_COMPLETE, 85, 0] on ch=2415
+        // because SAM treats it as a read offset/block request and emits a malformed 244-byte block=0 frame.
+        assertEquals(0, fixture.events.frames.size());
         assertEquals(0, fixture.events.errors.size());
     }
 
@@ -591,6 +593,11 @@ public class SmartAccessSessionTest {
         fixture.events.clearFrames(); incomingSmall(fixture, 0x22, fixture.carProof());
         fixture.events.clearFrames(); incomingSmall(fixture, 0x26, fixture.statusPayload(101, 1, false, 3));
         assertTrue(fixture.session.isReady());
+        assertFalse(fixture.events.frames.isEmpty());
+        for (byte[] ack : fixture.events.frames) {
+            assertEquals(SmartAccessProtocol.REQUEST_SAM_APP_STATUS, ack[0] & 0xFF);
+            assertEquals(SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED.ordinal(), ack[1] & 0xFF);
+        }
         fixture.events.clearFrames(); fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
         fixture.events.clearFrames(); incomingSmall(fixture, 0x27, nonce);
         // Nonce ACK comes before the first command fragment.
@@ -598,7 +605,103 @@ public class SmartAccessSessionTest {
         assertEquals(82, outgoing(fixture, 0x12, 0x23).length);
         fixture.events.clearFrames(); incomingSmall(fixture, 0x26, fixture.statusPayload(102, 2, false, 3));
         assertEquals(Arrays.asList(true), fixture.events.results);
+        for (byte[] ack : fixture.events.frames) {
+            assertEquals(SmartAccessProtocol.REQUEST_SAM_APP_STATUS, ack[0] & 0xFF);
+            assertEquals(SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED.ordinal(), ack[1] & 0xFF);
+        }
         assertEquals(0, fixture.events.errors.size());
+    }
+
+    @Test public void replaysLiveT10fPostAuthReadyStatusStreamWithout2415CompleteAckAndIgnoresMalformedOrDuplicateBroadcast() throws Exception {
+        // Exact replay of 2026-12-31 22:14:25-22:14:27 T10F trace (vmpu7s.log lines 2457-2498).
+        Fixture fixture = new Fixture(true);
+        fixture.session.setPacketCapacity(244);
+
+        fixture.request(0x10, 0, 0, 1);
+        assertEquals(244, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+        fixture.request(0x10, 1, 236, 2);
+        assertEquals(19, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+        fixture.request(0x10, 2, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
+
+        fixture.data(0x21, fixture.samPublicKey);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 65, 0);
+        fixture.events.clearFrames();
+
+        byte[] samNonce = new byte[10]; Arrays.fill(samNonce, (byte) 0x31);
+        fixture.data(0x27, samNonce);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 10, 0);
+        fixture.events.clearFrames();
+
+        fixture.request(0x11, 0, 0, 1);
+        assertEquals(82, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+        fixture.request(0x11, 2, 74, 1);
+        assertEquals(2, fixture.events.frames.size());
+        fixture.ownNonce = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0)).payload();
+        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 0);
+        fixture.events.clearFrames();
+
+        fixture.finishCarProof();
+
+        byte[] statusPayload = new byte[85];
+        statusPayload[0] = statusPayload[1] = 1;
+        statusPayload[2] = 2; // OPEN
+        statusPayload[8] = 1; // windowFrontLeft nonzero as observed on T10F at 22:14:27
+        statusPayload[12] = statusPayload[13] = 1;
+        statusPayload[14] = 3; // ON
+        statusPayload[15] = 101;
+        System.arraycopy(sign(fixture.sam, Arrays.copyOf(statusPayload, 21)), 0, statusPayload, 21, 64);
+
+        fixture.data(0x26, statusPayload);
+        assertTrue(fixture.session.isReady());
+        assertTrue(fixture.session.getStatus().windowFrontLeft);
+        assertEquals(1, fixture.events.ready);
+        assertEquals(1, fixture.events.statuses);
+        assertEquals(0, fixture.events.frames.size());
+
+        // Malformed 244-byte 0x26 frame with block=0 and count=236 must NOT abort READY session.
+        byte[] malformed = new byte[244];
+        malformed[0] = (byte) SmartAccessProtocol.SAM_APP_STATUS_MSG;
+        malformed[1] = 0; // block=0
+        malformed[2] = (byte) 236;
+        malformed[4] = (byte) 236;
+        malformed[6] = 1;
+        fixture.session.receive(malformed);
+        assertTrue(fixture.session.isReady());
+        assertEquals(0, fixture.events.errors.size());
+
+        // Exact byte-for-byte duplicate 0x26 re-broadcast is ignored without incrementing statuses or failing.
+        fixture.data(0x26, statusPayload);
+        assertTrue(fixture.session.isReady());
+        assertEquals(1, fixture.events.statuses);
+        assertEquals(0, fixture.events.errors.size());
+
+        // Benign 0x14 PACK_COMPLETE echo on ch=2415 when outgoing == null is ignored cleanly.
+        fixture.request(0x14, 2, 85, 0);
+        assertTrue(fixture.session.isReady());
+        assertEquals(0, fixture.events.errors.size());
+
+        // Follow-up LOCK command completes and confirms against fresh signed 0x26 status.
+        fixture.session.sendCommand(SmartAccessProtocol.CarCommand.LOCK);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 0);
+        fixture.events.clearFrames();
+        byte[] cmdNonce = new byte[10]; Arrays.fill(cmdNonce, (byte) 0x55);
+        fixture.data(0x27, cmdNonce);
+        assertEquals(2, fixture.events.frames.size());
+        assertRequest(fixture.events.frames.get(0), 0x12, 2, 10, 0);
+        fixture.events.clearFrames();
+        fixture.request(0x12, 2, 82, 1);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 0);
+        fixture.events.clearFrames();
+        fixture.status(102, 1, false, 3); // CLOSED
+        assertEquals(Arrays.asList(true), fixture.events.results);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+        assertTrue(fixture.session.isReady());
     }
 
     private static void incomingSmall(Fixture fixture, int id, byte[] payload) {

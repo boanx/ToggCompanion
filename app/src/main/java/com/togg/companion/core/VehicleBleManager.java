@@ -103,7 +103,8 @@ public final class VehicleBleManager {
     private boolean writeBusy, noResponseWrite, commandPending, servicesStarted;
     private int negotiatedMtu = 23, generation, setupGeneration;
     private long txCount, rxCount, lastStatusAt, authStartedAtMs;
-    private int authCommandChannelRxCount, unauthenticatedStatusRxCount;
+    private int authCommandChannelRxCount, unauthenticatedStatusRxCount, steadyStatusRxCount;
+    private byte[] lastLoggedStatusBytes;
     private String sessionVin = "", sessionTruId = "", sessionAccount = "";
     static final long GATT_CLOSE_FALLBACK_MS = 750L;
     static final long POST_CLOSE_CONNECT_SETTLE_MS = 200L;
@@ -236,7 +237,7 @@ public final class VehicleBleManager {
     private void setAccessState(AccessState next, String message) {
         boolean changed = accessState != next;
         accessState = next; accessStatus = message;
-        record("ACCESS " + next.name());
+        if (changed) record("ACCESS " + next.name());
         List<OnAccessStateChangeListener> copy;
         synchronized (this) { copy = new ArrayList<>(accessListeners); }
         main.post(() -> { for (OnAccessStateChangeListener listener : copy) listener.onAccessStateChanged(next); });
@@ -883,7 +884,11 @@ public final class VehicleBleManager {
                 @Override public void onStatus(SmartAccessProtocol.RawStatus status, long counter) {
                     if (epoch != generation || !validSessionBinding()) { sessionFailure("Oturum veya araç değişti."); return; }
                     lastStatusAt = System.currentTimeMillis();
-                    record("SIGNED_STATUS lock=" + status.lockState + " trunk=" + status.ajarTrunkLid + " power=" + status.vehStat);
+                    byte[] rawStatus = status.bytes();
+                    if (lastLoggedStatusBytes == null || !Arrays.equals(lastLoggedStatusBytes, rawStatus) || commandPending) {
+                        record(formatSignedStatusDiagnostic(status, counter));
+                        lastLoggedStatusBytes = rawStatus;
+                    }
                     if (telemetry != null && vin.equalsIgnoreCase(telemetry.vin)) {
                         telemetry = telemetry.withSmartAccessStatus(status);
                         notifyTelemetryUpdated(telemetry);
@@ -942,16 +947,32 @@ public final class VehicleBleManager {
         };
         main.postDelayed(postCertNudge, 1500);
     }
+    static String formatSignedStatusDiagnostic(SmartAccessProtocol.RawStatus status, long counter) {
+        byte[] raw = status.bytes();
+        return "SIGNED_STATUS lock=" + status.lockState
+                + " trunk=" + status.ajarTrunkLid
+                + " power=" + status.vehStat
+                + " range=" + (raw[0] & 255) + "/" + (raw[1] & 255) + "/" + status.rawState12 + "/" + status.rawState13
+                + " doors=" + (raw[3] & 255) + "/" + (raw[4] & 255) + "/" + (raw[5] & 255) + "/" + (raw[6] & 255)
+                + " win=" + (raw[8] & 255) + "/" + (raw[9] & 255) + "/" + (raw[10] & 255) + "/" + (raw[11] & 255)
+                + " cnt=" + counter;
+    }
+    static boolean shouldRequestStatusPoll(long nowMs, long statusAtMs,
+            boolean commandPending, boolean writeBusy, boolean writeQueueEmpty) {
+        return !commandPending && !writeBusy && writeQueueEmpty && (nowMs - statusAtMs >= 8000L);
+    }
     private void startStatusPolling(int epoch) {
         cancel(statusPoll);
         statusPoll = () -> {
             if (epoch != generation || session == null) return;
             if (!validSessionBinding()) { sessionFailure("Togg ID oturumu veya VIN değişti."); return; }
             if (!session.isReady()) { sessionFailure("Smart Access oturumu artık hazır değil; yeniden yetkilendirin."); return; }
-            if (System.currentTimeMillis() - session.getStatusAt() > 20000) {
+            long now = System.currentTimeMillis();
+            if (now - session.getStatusAt() > 20000) {
                 sessionFailure("İmzalı araç durum bildirimi kesildi; BLE bağlantısını yeniden kurun."); return;
             }
-            if (!commandPending && !writeBusy && writeQueue.isEmpty()) session.requestStatus();
+            if (shouldRequestStatusPoll(now, session.getStatusAt(), commandPending, writeBusy, writeQueue.isEmpty()))
+                session.requestStatus();
             main.postDelayed(statusPoll, 5000);
         };
         main.postDelayed(statusPoll, 5000);
@@ -1046,16 +1067,33 @@ public final class VehicleBleManager {
             return;
         }
         rxCount++;
-        record("RX ch=" + ch + " type=" + (bytes.length == 0 ? -1 : bytes[0] & 255) + " bytes=" + bytes.length);
-        try {
-            if (bytes.length == 8 && (bytes[0] & 255) >= 0x10 && (bytes[0] & 255) <= 0x14) {
-                SmartAccessProtocol.RequestFrame request = SmartAccessProtocol.decodeRequest(bytes);
-                record("RX_REQUEST ch=" + ch + " state=" + request.state + " length=" + request.rawIuu + " next=" + request.rawJuu);
-            } else if (bytes.length >= 8) {
-                SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(bytes);
-                record("RX_DATA ch=" + ch + " block=" + frame.block + "/" + frame.totalBlocks + " total=" + frame.totalLength);
+        boolean steadyStatusFrame = fromFeedback && session != null && session.isReady() && !commandPending
+                && bytes.length == SmartAccessProtocol.HEADER_LENGTH + SmartAccessProtocol.SIGNED_STATUS_LENGTH
+                && (bytes[0] & 255) == SmartAccessProtocol.SAM_APP_STATUS_MSG;
+        boolean logFrame = true;
+        if (steadyStatusFrame) {
+            steadyStatusRxCount++;
+            logFrame = steadyStatusRxCount == 1 || (steadyStatusRxCount % 20) == 0;
+        }
+        if (logFrame) {
+            record("RX ch=" + ch + " type=" + (bytes.length == 0 ? -1 : bytes[0] & 255) + " bytes=" + bytes.length);
+            try {
+                if (bytes.length == 8 && (bytes[0] & 255) >= 0x10 && (bytes[0] & 255) <= 0x14) {
+                    SmartAccessProtocol.RequestFrame request = SmartAccessProtocol.decodeRequest(bytes);
+                    record("RX_REQUEST ch=" + ch + " state=" + request.state + " length=" + request.rawIuu + " next=" + request.rawJuu);
+                } else if (bytes.length >= 8) {
+                    SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(bytes);
+                    record("RX_DATA ch=" + ch + " block=" + frame.block + "/" + frame.totalBlocks + " total=" + frame.totalLength);
+                }
+            } catch (IllegalArgumentException invalid) { record("RX_INVALID_HEADER ch=" + ch); }
+        } else {
+            try {
+                if (bytes.length >= 8) SmartAccessProtocol.decodeDataFrame(bytes);
+            } catch (IllegalArgumentException invalid) {
+                record("RX ch=" + ch + " type=" + (bytes[0] & 255) + " bytes=" + bytes.length);
+                record("RX_INVALID_HEADER ch=" + ch);
             }
-        } catch (IllegalArgumentException invalid) { record("RX_INVALID_HEADER ch=" + ch); }
+        }
         if (session == null) {
             if (bytes.length == 8 && (bytes[0] & 255) == SmartAccessProtocol.REQUEST_USER_CERTIFICATE
                     && (bytes[1] & 255) == SmartAccessProtocol.RequestState.FIRST_PACK_WAITING.ordinal()) {
@@ -1135,6 +1173,7 @@ public final class VehicleBleManager {
         if (session != null) session.close(); session = null;
         writeQueue.clear(); writeBusy = false; activeWriteChar = null; lastStatusAt = 0;
         authStartedAtMs = 0; authCommandChannelRxCount = 0; unauthenticatedStatusRxCount = 0;
+        steadyStatusRxCount = 0; lastLoggedStatusBytes = null;
         AccessCallback auth = authenticationCallback; authenticationCallback = null;
         accessReply(auth, false, message);
         CommandCallback command = commandCallback; commandCallback = null; commandPending = false;

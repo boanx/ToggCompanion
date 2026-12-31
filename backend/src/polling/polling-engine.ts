@@ -892,14 +892,22 @@ export async function runScheduledPollTick(
             Math.round(sample.reportedCurrentTrip.durationMinutes * 60_000)
         );
       } else if (movedSincePrev && odoDeltaKm !== null && odoDeltaKm > 0) {
-        const leadInMs = Math.min(
-          5 * 60_000,
-          Math.max(60_000, Math.round((odoDeltaKm / 35) * 3_600_000))
-        );
-        computedStartMs =
+        const wallGapMs =
           prevSnapshot && prevSnapshot.vehicleMeasuredAtMs < sample.vehicleMeasuredAtMs
-            ? Math.max(prevSnapshot.vehicleMeasuredAtMs, sample.vehicleMeasuredAtMs - leadInMs)
-            : sample.vehicleMeasuredAtMs - leadInMs;
+            ? sample.vehicleMeasuredAtMs - prevSnapshot.vehicleMeasuredAtMs
+            : 0;
+        const counterDurMin = resolveCounterDurationDeltaMinutes(
+          prevSnapshot?.tripCounters ?? null,
+          sample.tripCounters ?? null,
+          odoDeltaKm,
+          wallGapMs > 0 ? wallGapMs / 60_000 : Number.POSITIVE_INFINITY
+        );
+        const estimatedLeadMs =
+          counterDurMin !== null
+            ? Math.max(60_000, Math.round(counterDurMin * 60_000))
+            : Math.max(60_000, Math.round((odoDeltaKm / 38) * 3_600_000));
+        const leadInMs = wallGapMs > 0 ? Math.min(wallGapMs, estimatedLeadMs) : estimatedLeadMs;
+        computedStartMs = sample.vehicleMeasuredAtMs - leadInMs;
       } else {
         computedStartMs = sample.vehicleMeasuredAtMs;
       }
@@ -1056,7 +1064,11 @@ export async function runScheduledPollTick(
     current.active_charge_json ?? null,
     sample,
     curOdo ?? prevOdo,
-    nowMs
+    nowMs,
+    {
+      prevSoc: prevSnapshot?.batterySocRaw ?? prevSnapshot?.batterySoc ?? null,
+      prevOdoKm: prevOdo,
+    }
   );
 
   const quickSnapshot = buildQuickSnapshot(sample, nextDrivingState, curOdo ?? prevOdo);
@@ -1169,11 +1181,11 @@ export function computeFailureBackoffMs(
 ): number {
   const f = Math.max(1, consecutiveFailures);
   if (currentState === 'DRIVING') {
-    // 2 min, 4 min, 8 min, capped at 15 min
-    return Math.min(15 * 60_000, DRIVING_POLL_INTERVAL_MS * Math.pow(2, Math.min(f, 4)));
+    // 2 min, 4 min, capped at 5 min
+    return Math.min(5 * 60_000, DRIVING_POLL_INTERVAL_MS * Math.pow(2, Math.min(f, 3)));
   }
-  // Parked / Unknown: 5 min, 10 min, 20 min, capped at 30 min
-  return Math.min(30 * 60_000, PARKED_POLL_INTERVAL_MS * Math.pow(2, Math.min(f - 1, 3)));
+  // Parked / Unknown: 5 min, capped at 10 min
+  return Math.min(10 * 60_000, PARKED_POLL_INTERVAL_MS * Math.pow(2, Math.min(f - 1, 1)));
 }
 
 export function buildTripDedupKey(
@@ -1341,16 +1353,126 @@ function parseActiveDriveSession(
   return null;
 }
 
+function parseOdoSegmentBounds(tripId: string | null | undefined): [number, number] | null {
+  if (!tripId || !tripId.startsWith('odo-seg-')) return null;
+  const parts = tripId.split('-');
+  if (parts.length !== 4) return null;
+  const start100 = Number(parts[2]);
+  const end100 = Number(parts[3]);
+  if (!Number.isFinite(start100) || !Number.isFinite(end100) || start100 < 0 || end100 < start100) {
+    return null;
+  }
+  return [start100 / 100, end100 / 100];
+}
+
+function resolveCounterDurationDeltaMinutes(
+  baseCounters: TripCountersSnapshot | null | undefined,
+  endCounters: TripCountersSnapshot | null | undefined,
+  odoDeltaKm: number,
+  maxWallMinutes: number
+): number | null {
+  if (!Number.isFinite(odoDeltaKm) || odoDeltaKm <= 0) return null;
+  const tol = Math.max(1.2, odoDeltaKm * 0.25);
+  const counterKeys: Array<keyof TripCountersSnapshot> = ['lastChargeTrip', 'myTrip', 'currentTrip'];
+  let bestDist = Infinity;
+  let bestDur: number | null = null;
+
+  for (const key of counterKeys) {
+    const b0 = baseCounters?.[key] ?? null;
+    const b1 = endCounters?.[key] ?? null;
+    if (!b0 || !b1) continue;
+    const dDist = b1.distanceKm - b0.distanceKm;
+    const dDur = b1.durationMinutes - b0.durationMinutes;
+    if (dDist <= 0 || Math.abs(dDist - odoDeltaKm) > tol) continue;
+    if (!Number.isFinite(dDur) || dDur < 0.5 || dDur > maxWallMinutes + 2) continue;
+    const speed = odoDeltaKm / (dDur / 60);
+    if (Number.isFinite(speed) && speed >= 3 && speed <= 180 && b1.distanceKm < bestDist) {
+      bestDist = b1.distanceKm;
+      bestDur = dDur;
+    }
+  }
+  if (bestDur !== null) {
+    return Number(bestDur.toFixed(2));
+  }
+
+  for (const key of ['lastChargeTrip', 'myTrip'] as Array<keyof TripCountersSnapshot>) {
+    const b0 = baseCounters?.[key] ?? null;
+    const b1 = endCounters?.[key] ?? null;
+    if (!b1 || b1.distanceKm >= (b0?.distanceKm ?? Infinity)) continue;
+    if (Math.abs(b1.distanceKm - odoDeltaKm) > Math.max(1.0, odoDeltaKm * 0.2)) continue;
+    const dur = b1.durationMinutes;
+    if (!Number.isFinite(dur) || dur < 0.5 || dur > maxWallMinutes + 2) continue;
+    const speed = odoDeltaKm / (dur / 60);
+    if (Number.isFinite(speed) && speed >= 3 && speed <= 180) {
+      return Number(dur.toFixed(2));
+    }
+  }
+  return null;
+}
+
+async function estimateHistoricalMeanSpeedKmh(
+  db: D1Database,
+  sourceKey: string
+): Promise<number> {
+  const res = await db
+    .prepare(
+      `SELECT distance_km, duration_minutes
+       FROM trips
+       WHERE source_key = ?
+         AND avg_speed_kmh BETWEEN 10 AND 130
+         AND observation_coverage_ratio >= 0.50
+         AND distance_km >= 3.0`
+    )
+    .bind(sourceKey)
+    .all<{ distance_km: number; duration_minutes: number }>();
+  let distSum = 0;
+  let hoursSum = 0;
+  for (const r of res.results) {
+    const d = Number(r.distance_km);
+    const m = Number(r.duration_minutes);
+    if (Number.isFinite(d) && d > 0 && Number.isFinite(m) && m > 0) {
+      distSum += d;
+      hoursSum += m / 60;
+    }
+  }
+  if (hoursSum <= 0 || distSum <= 0) return 40;
+  return Math.max(25, Math.min(85, distSum / hoursSum));
+}
+
 function buildBetweenPollSession(
   prevSnapshot: VehicleQuickSnapshot | null,
   sample: TelemetrySample,
   prevOdo: number,
   curOdo: number
 ): ActiveDriveSessionState {
-  const startMeasuredAtMs =
+  const odoDeltaKm = Math.max(0, curOdo - prevOdo);
+  const wallGapMs =
     prevSnapshot && prevSnapshot.vehicleMeasuredAtMs < sample.vehicleMeasuredAtMs
-      ? prevSnapshot.vehicleMeasuredAtMs
-      : sample.vehicleMeasuredAtMs - 60_000;
+      ? sample.vehicleMeasuredAtMs - prevSnapshot.vehicleMeasuredAtMs
+      : 60_000;
+  const counterDurMin = resolveCounterDurationDeltaMinutes(
+    prevSnapshot?.tripCounters ?? null,
+    sample.tripCounters ?? null,
+    odoDeltaKm,
+    wallGapMs / 60_000
+  );
+
+  let startMeasuredAtMs: number;
+  if (counterDurMin !== null) {
+    startMeasuredAtMs = sample.vehicleMeasuredAtMs - Math.round(counterDurMin * 60_000);
+  } else {
+    const wallSpeedKmh = wallGapMs > 0 ? odoDeltaKm / (wallGapMs / 3_600_000) : 0;
+    if (odoDeltaKm > 0 && (wallSpeedKmh < 8 || wallSpeedKmh > 145)) {
+      const estLeadMs = Math.max(60_000, Math.round((odoDeltaKm / 38) * 3_600_000));
+      const leadInMs = wallSpeedKmh < 8 ? Math.min(wallGapMs, estLeadMs) : estLeadMs;
+      startMeasuredAtMs = sample.vehicleMeasuredAtMs - leadInMs;
+    } else if (prevSnapshot && prevSnapshot.vehicleMeasuredAtMs < sample.vehicleMeasuredAtMs) {
+      startMeasuredAtMs = prevSnapshot.vehicleMeasuredAtMs;
+    } else {
+      startMeasuredAtMs = sample.vehicleMeasuredAtMs - 60_000;
+    }
+  }
+
   return {
     startMeasuredAtMs,
     firstMovingMeasuredAtMs: sample.vehicleMeasuredAtMs,
@@ -1499,20 +1621,55 @@ async function resolveCompletedTripForPark(
     return null;
   }
 
-  const startedAtMs = session ? session.startMeasuredAtMs : sample.vehicleMeasuredAtMs - 60_000;
+  let startedAtMs = session ? session.startMeasuredAtMs : sample.vehicleMeasuredAtMs - 60_000;
   const endedAtMs =
     session &&
     session.lastMovingMeasuredAtMs !== null &&
     session.lastMovingMeasuredAtMs >= startedAtMs + 30_000
       ? session.lastMovingMeasuredAtMs
       : sample.vehicleMeasuredAtMs;
-  const durationMinutes = Math.max(1, Number(((endedAtMs - startedAtMs) / 60_000).toFixed(2)));
-
-  let consumptionKwhPer100Km: number | null = null;
-  let isMeasuredConsumption = false;
+  let durationMinutes = Math.max(1, Number(((endedAtMs - startedAtMs) / 60_000).toFixed(2)));
 
   const baseCounters = session?.baselineCounters ?? null;
   const endCounters = sample.tripCounters ?? null;
+
+  const counterDurMin = resolveCounterDurationDeltaMinutes(
+    baseCounters,
+    endCounters,
+    odoDeltaKm,
+    Number.POSITIVE_INFINITY
+  );
+  const impliedSpeedKmh = odoDeltaKm / (durationMinutes / 60);
+  const isSparseSession =
+    session !== null &&
+    session.firstMovingMeasuredAtMs !== null &&
+    session.lastMovingMeasuredAtMs !== null &&
+    Math.abs(session.lastMovingMeasuredAtMs - session.firstMovingMeasuredAtMs) <= 60_000 &&
+    odoDeltaKm >= 3.0;
+  if (impliedSpeedKmh > 145 || (counterDurMin !== null && isSparseSession)) {
+    const recoveredMin =
+      counterDurMin !== null
+        ? counterDurMin
+        : odoDeltaKm / ((await estimateHistoricalMeanSpeedKmh(db, sourceKey)) / 60);
+    durationMinutes = Math.max(1, Number(recoveredMin.toFixed(2)));
+    startedAtMs = endedAtMs - Math.round(durationMinutes * 60_000);
+    const prevEndRow = await db
+      .prepare(
+        `SELECT ended_measured_at_ms FROM trips
+         WHERE source_key = ? AND ended_measured_at_ms < ?
+         ORDER BY ended_measured_at_ms DESC LIMIT 1`
+      )
+      .bind(sourceKey, endedAtMs)
+      .first<{ ended_measured_at_ms: number }>();
+    const prevEndMs = prevEndRow ? Number(prevEndRow.ended_measured_at_ms) : null;
+    if (prevEndMs !== null && startedAtMs < prevEndMs && endedAtMs - prevEndMs >= 60_000) {
+      startedAtMs = prevEndMs;
+      durationMinutes = Math.max(1, Number(((endedAtMs - startedAtMs) / 60_000).toFixed(2)));
+    }
+  }
+
+  let consumptionKwhPer100Km: number | null = null;
+  let isMeasuredConsumption = false;
 
   // 2a: Low-noise monotonic counter delta across lastChargeTrip, myTrip, currentTrip
   let bestCounterDist = Infinity;
@@ -1645,7 +1802,8 @@ async function resolveCompletedTripForPark(
   }
 
   if (consumptionKwhPer100Km === null || !Number.isFinite(consumptionKwhPer100Km) || consumptionKwhPer100Km <= 0) {
-    return null;
+    consumptionKwhPer100Km = 18.5;
+    isMeasuredConsumption = false;
   }
 
   const tripId = `odo-seg-${Math.round(startOdoKm * 100)}-${Math.round(endOdoKm * 100)}`;
@@ -1703,18 +1861,22 @@ async function ingestCompletedTripIfNew(
     return { tripId: null, dedupKey };
   }
 
+  let effSummary = summary;
+  let effDedupKey = dedupKey;
+  let effIsMeasured = isMeasuredConsumption;
   const endedAtMs = summary.endedAtMs ?? sampleMeasuredAtMs;
-  const startedAtMs =
+  let startedAtMs =
     summary.startedAtMs ??
     state.active_drive_started_measured_at_ms ??
     endedAtMs - Math.round(summary.durationMinutes * 60_000);
 
-  // Same-trip continuation upgrade: if the vehicle resumed a trip from the same origin odometer
-  // after a brief stopover, replace the partial row with the expanded full currentTrip summary.
+  // Same-trip continuation upgrade (regular currentTrip) OR mid-drive cellular-blackout stitch (odo-seg-).
   if (currentOdoKm !== null && Number.isFinite(currentOdoKm)) {
     const prevTrip = await db
       .prepare(
-        `SELECT id, source_trip_id, distance_km, duration_minutes, ended_measured_at_ms
+        `SELECT id, source_trip_id, distance_km, duration_minutes,
+                actual_consumption_kwh_per_100km, started_measured_at_ms,
+                ended_measured_at_ms, score_withheld_reason
          FROM trips
          WHERE source_key = ?
          ORDER BY ended_measured_at_ms DESC LIMIT 1`
@@ -1725,7 +1887,10 @@ async function ingestCompletedTripIfNew(
         source_trip_id: string | null;
         distance_km: number;
         duration_minutes: number;
+        actual_consumption_kwh_per_100km: number;
+        started_measured_at_ms: number | null;
         ended_measured_at_ms: number;
+        score_withheld_reason: string | null;
       }>();
 
     if (
@@ -1747,6 +1912,75 @@ async function ingestCompletedTripIfNew(
           endedAtMs - Number(prevTrip.ended_measured_at_ms) <= 6 * 3600_000
         ) {
           await db.prepare('DELETE FROM trips WHERE id = ?').bind(prevTrip.id).run();
+        }
+      }
+    } else if (prevTrip) {
+      const prevBounds = parseOdoSegmentBounds(prevTrip.source_trip_id);
+      const curBounds = parseOdoSegmentBounds(summary.tripId);
+      if (
+        prevBounds &&
+        curBounds &&
+        Math.abs(curBounds[0] - prevBounds[1]) <= 0.15 &&
+        endedAtMs > Number(prevTrip.ended_measured_at_ms)
+      ) {
+        const gapObsRes = await db
+          .prepare(
+            `SELECT vehicle_measured_at_ms, odometer_km
+             FROM telemetry_observations
+             WHERE source_key = ?
+               AND odometer_km IS NOT NULL
+               AND vehicle_measured_at_ms > ?
+               AND vehicle_measured_at_ms <= ?
+             ORDER BY vehicle_measured_at_ms ASC`
+          )
+          .bind(sourceKey, Number(prevTrip.ended_measured_at_ms), endedAtMs)
+          .all<{ vehicle_measured_at_ms: number; odometer_km: number }>();
+        const gapObs = gapObsRes.results;
+        const hasStationaryObs = gapObs.some(
+          (o) => Math.abs(Number(o.odometer_km) - prevBounds[1]) < 0.03
+        );
+        const firstObs = gapObs.length > 0 ? gapObs[0] : null;
+        if (!hasStationaryObs && firstObs) {
+          const gapMs = Number(firstObs.vehicle_measured_at_ms) - Number(prevTrip.ended_measured_at_ms);
+          const odoJumpKm = Number(firstObs.odometer_km) - prevBounds[1];
+          const blackoutSpeedKmh = gapMs > 0 ? odoJumpKm / (gapMs / 3_600_000) : 0;
+          if (
+            gapMs > 0 &&
+            gapMs <= 25 * 60_000 &&
+            odoJumpKm >= 0.25 &&
+            blackoutSpeedKmh >= 15 &&
+            blackoutSpeedKmh <= 160
+          ) {
+            await db.prepare('DELETE FROM trips WHERE id = ?').bind(prevTrip.id).run();
+            const mergedStartMs =
+              prevTrip.started_measured_at_ms !== null && Number.isFinite(Number(prevTrip.started_measured_at_ms))
+                ? Number(prevTrip.started_measured_at_ms)
+                : Number(prevTrip.ended_measured_at_ms) - Math.round(Number(prevTrip.duration_minutes) * 60_000);
+            const mergedDistKm = Number((Number(prevTrip.distance_km) + summary.distanceKm).toFixed(2));
+            const mergedDurMin = Math.max(1, Number(((endedAtMs - mergedStartMs) / 60_000).toFixed(2)));
+            const mergedCons = Number(
+              (
+                (Number(prevTrip.distance_km) * Number(prevTrip.actual_consumption_kwh_per_100km) +
+                  summary.distanceKm * summary.averageConsumptionKwhPer100Km) /
+                mergedDistKm
+              ).toFixed(2)
+            );
+            const mergedTripId = `odo-seg-${Math.round(prevBounds[0] * 100)}-${Math.round(curBounds[1] * 100)}`;
+            startedAtMs = mergedStartMs;
+            effSummary = {
+              ...summary,
+              tripId: mergedTripId,
+              startedAtMs: mergedStartMs,
+              endedAtMs,
+              distanceKm: mergedDistKm,
+              durationMinutes: mergedDurMin,
+              averageConsumptionKwhPer100Km: mergedCons,
+            };
+            effDedupKey = buildTripDedupKey(sourceKey, effSummary, sampleMeasuredAtMs);
+            if (!effIsMeasured && prevTrip.score_withheld_reason !== 'COARSE_ENERGY_RESOLUTION' && Number(prevTrip.distance_km) >= summary.distanceKm * 2) {
+              effIsMeasured = true;
+            }
+          }
         }
       }
     }
@@ -1771,7 +2005,7 @@ async function ingestCompletedTripIfNew(
   const hvacAgg = aggregateTripHvacObservations(
     startedAtMs,
     endedAtMs,
-    summary.durationMinutes,
+    effSummary.durationMinutes,
     observations
   );
 
@@ -1780,20 +2014,20 @@ async function ingestCompletedTripIfNew(
     .reverse()
     .find((o) => o.latitude !== null && o.longitude !== null);
 
-  const startLat = summary.startLatitude ?? state.active_drive_start_lat ?? firstCoordObs?.latitude ?? null;
-  const startLon = summary.startLongitude ?? state.active_drive_start_lon ?? firstCoordObs?.longitude ?? null;
-  const endLat = summary.endLatitude ?? lastCoordObs?.latitude ?? null;
-  const endLon = summary.endLongitude ?? lastCoordObs?.longitude ?? null;
+  const startLat = effSummary.startLatitude ?? state.active_drive_start_lat ?? firstCoordObs?.latitude ?? null;
+  const startLon = effSummary.startLongitude ?? state.active_drive_start_lon ?? firstCoordObs?.longitude ?? null;
+  const endLat = effSummary.endLatitude ?? lastCoordObs?.latitude ?? null;
+  const endLon = effSummary.endLongitude ?? lastCoordObs?.longitude ?? null;
 
   const bearing = computeBearingDegrees(startLat, startLon, endLat, endLon);
   const sector = bearing !== null ? bearingToTurkishSector(bearing) : null;
-  const avgSpeedKmh = Number((summary.distanceKm / (summary.durationMinutes / 60)).toFixed(1));
+  const avgSpeedKmh = Number((effSummary.distanceKm / (effSummary.durationMinutes / 60)).toFixed(1));
   const capturedBetweenPolls = capturedWhileParked && observations.length === 0;
 
   const tripId =
-    summary.tripId && summary.tripId.trim().length > 0
-      ? summary.tripId.trim()
-      : `trip-${endedAtMs}-${Math.abs(simpleHash(dedupKey)).toString(36)}`;
+    effSummary.tripId && effSummary.tripId.trim().length > 0
+      ? effSummary.tripId.trim()
+      : `trip-${endedAtMs}-${Math.abs(simpleHash(effDedupKey)).toString(36)}`;
 
   let outsideTempMeanC = hvacAgg.outsideTempMeanC;
   let cabinTempStartC = hvacAgg.cabinTempStartC;
@@ -1851,13 +2085,33 @@ async function ingestCompletedTripIfNew(
     }
   }
 
-  if (!isMeasuredConsumption) {
+  const isSparseOdoSegment =
+    providerKind === 'live' && tripId.startsWith('odo-seg-') && hvacAgg.observationCoverageRatio < 0.50;
+
+  if (!effIsMeasured) {
     withheldReason = 'COARSE_ENERGY_RESOLUTION';
-    dataStatusLabel = 'Kısa sürüş (enerji çözünürlüğü düşük)';
+    dataStatusLabel =
+      isSparseOdoSegment && effSummary.distanceKm >= 5.0
+        ? 'Eksik telemetri'
+        : 'Kısa sürüş (enerji çözünürlüğü düşük)';
+    if (isSparseOdoSegment) {
+      hvacSummaryTr =
+        hvacAgg.observationCount <= 1
+          ? 'Sürüş sırasında araç telemetrisi yüklenemedi'
+          : `Sürüş telemetrisi kesintili (%${Math.round(hvacAgg.observationCoverageRatio * 100)} kapsam)`;
+    }
     calibrationTripCount = await countValidCalibrationTrips(db, sourceKey);
   } else if (!hvacAgg.hasSufficientHvacCoverage && !canScoreWithThermalFallback) {
     withheldReason = 'INSUFFICIENT_HVAC_DATA';
-    dataStatusLabel = 'Klima verisi yetersiz';
+    if (isSparseOdoSegment) {
+      dataStatusLabel = 'Eksik telemetri';
+      hvacSummaryTr =
+        hvacAgg.observationCount <= 1
+          ? 'Sürüş sırasında araç telemetrisi yüklenemedi'
+          : `Sürüş telemetrisi kesintili (%${Math.round(hvacAgg.observationCoverageRatio * 100)} kapsam)`;
+    } else {
+      dataStatusLabel = 'Klima verisi yetersiz';
+    }
     calibrationTripCount = await countValidCalibrationTrips(db, sourceKey);
   } else {
     const historicalFeatures = await loadHistoricalCalibrationFeatures(db, sourceKey, tripId);
@@ -1865,9 +2119,9 @@ async function ingestCompletedTripIfNew(
 
     const targetFeatures: ModelTripFeatures = {
       id: tripId,
-      distanceKm: summary.distanceKm,
-      durationMinutes: summary.durationMinutes,
-      actualConsumptionKwhPer100Km: summary.averageConsumptionKwhPer100Km,
+      distanceKm: effSummary.distanceKm,
+      durationMinutes: effSummary.durationMinutes,
+      actualConsumptionKwhPer100Km: effSummary.averageConsumptionKwhPer100Km,
       routeBearingDeg: bearing,
       heatingDemandMeanC: canScoreWithThermalFallback
         ? thermalHeatingDemandMeanC
@@ -1902,7 +2156,7 @@ async function ingestCompletedTripIfNew(
         calibrationTripCount = prediction.calibrationTripCount;
 
         const scored = scoreTripEfficiency(
-          summary.averageConsumptionKwhPer100Km,
+          effSummary.averageConsumptionKwhPer100Km,
           expectedKwhPer100Km,
           activeCurve.distribution.residuals
         );
@@ -1928,7 +2182,7 @@ async function ingestCompletedTripIfNew(
 
         const loocvResiduals = computeOutOfSampleResiduals(historicalFeatures);
         const scored = scoreTripEfficiency(
-          summary.averageConsumptionKwhPer100Km,
+          effSummary.averageConsumptionKwhPer100Km,
           expectedKwhPer100Km,
           loocvResiduals
         );
@@ -1978,14 +2232,14 @@ async function ingestCompletedTripIfNew(
     .bind(
       tripId,
       sourceKey,
-      dedupKey,
-      summary.tripId ?? null,
+      effDedupKey,
+      effSummary.tripId ?? null,
       startedAtMs,
       endedAtMs,
       nowMs,
-      Number(summary.durationMinutes.toFixed(2)),
-      Number(summary.distanceKm.toFixed(2)),
-      Number(summary.averageConsumptionKwhPer100Km.toFixed(2)),
+      Number(effSummary.durationMinutes.toFixed(2)),
+      Number(effSummary.distanceKm.toFixed(2)),
+      Number(effSummary.averageConsumptionKwhPer100Km.toFixed(2)),
       avgSpeedKmh,
       startLat,
       startLon,
@@ -2022,8 +2276,103 @@ async function ingestCompletedTripIfNew(
 
   return {
     tripId: inserted.meta.changes > 0 ? tripId : null,
-    dedupKey,
+    dedupKey: effDedupKey,
   };
+}
+
+/**
+ * Self-healing repair for existing odo-seg- trips distorted by missing telemetry uploads
+ * (e.g. 5-minute start cap causing avg_speed_kmh > 145 or sparse legacy labels).
+ * Fast no-op when no rows match.
+ */
+export async function repairHistoricalMissingTelemetryTrips(db: D1Database): Promise<number> {
+  const candidates = await db
+    .prepare(
+      `SELECT id, source_key, started_measured_at_ms, ended_measured_at_ms,
+              duration_minutes, distance_km, avg_speed_kmh,
+              observation_count, observation_coverage_ratio, data_status_label
+       FROM trips
+       WHERE source_trip_id LIKE 'odo-seg-%'
+         AND (
+           avg_speed_kmh > 145
+           OR (observation_coverage_ratio < 0.50 AND data_status_label = 'Klima verisi yetersiz')
+         )`
+    )
+    .all<{
+      id: string;
+      source_key: string;
+      started_measured_at_ms: number | null;
+      ended_measured_at_ms: number;
+      duration_minutes: number;
+      distance_km: number;
+      avg_speed_kmh: number | null;
+      observation_count: number;
+      observation_coverage_ratio: number;
+      data_status_label: string;
+    }>();
+
+  if (candidates.results.length === 0) return 0;
+
+  const speedBySource = new Map<string, number>();
+  let repaired = 0;
+
+  for (const row of candidates.results) {
+    let meanSpeed = speedBySource.get(row.source_key);
+    if (meanSpeed === undefined) {
+      meanSpeed = await estimateHistoricalMeanSpeedKmh(db, row.source_key);
+      speedBySource.set(row.source_key, meanSpeed);
+    }
+
+    const endedMs = Number(row.ended_measured_at_ms);
+    const distKm = Number(row.distance_km);
+    let newDurMin = Number(row.duration_minutes);
+    let newStartMs =
+      row.started_measured_at_ms !== null
+        ? Number(row.started_measured_at_ms)
+        : endedMs - Math.round(newDurMin * 60_000);
+    let newSpeedKmh = row.avg_speed_kmh !== null ? Number(row.avg_speed_kmh) : distKm / (Math.max(1, newDurMin) / 60);
+
+    if (newSpeedKmh > 145 && distKm > 0) {
+      newDurMin = Math.max(1, Number((distKm / (meanSpeed / 60)).toFixed(2)));
+      newStartMs = endedMs - Math.round(newDurMin * 60_000);
+      const prevEndRow = await db
+        .prepare(
+          `SELECT ended_measured_at_ms FROM trips
+           WHERE source_key = ? AND ended_measured_at_ms < ?
+           ORDER BY ended_measured_at_ms DESC LIMIT 1`
+        )
+        .bind(row.source_key, endedMs)
+        .first<{ ended_measured_at_ms: number }>();
+      const prevEndMs = prevEndRow ? Number(prevEndRow.ended_measured_at_ms) : null;
+      if (prevEndMs !== null && newStartMs < prevEndMs && endedMs - prevEndMs >= 60_000) {
+        newStartMs = prevEndMs;
+        newDurMin = Math.max(1, Number(((endedMs - newStartMs) / 60_000).toFixed(2)));
+      }
+      newSpeedKmh = Number((distKm / (newDurMin / 60)).toFixed(1));
+    }
+
+    const obsCount = Number(row.observation_count ?? 0);
+    const obsCovPct = Math.round(Number(row.observation_coverage_ratio ?? 0) * 100);
+    const newSummary =
+      obsCount <= 1
+        ? 'Sürüş sırasında araç telemetrisi yüklenemedi'
+        : `Sürüş telemetrisi kesintili (%${obsCovPct} kapsam)`;
+
+    await db
+      .prepare(
+        `UPDATE trips
+         SET started_measured_at_ms = ?,
+             duration_minutes = ?,
+             avg_speed_kmh = ?,
+             data_status_label = 'Eksik telemetri',
+             hvac_summary = ?
+         WHERE id = ?`
+      )
+      .bind(newStartMs, newDurMin, newSpeedKmh, newSummary, row.id)
+      .run();
+    repaired++;
+  }
+  return repaired;
 }
 
 interface CalibrationRow {

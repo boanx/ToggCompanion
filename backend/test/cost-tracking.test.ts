@@ -123,12 +123,17 @@ test('weekly Drive JSON import is idempotent and computes lifetime/provider/dail
   assert.equal(overview.providers[0].provider, 'Trugo');
   assert.equal(overview.providers[0].totalKwh, 450);
 
+  const day20 = overview.daily.find((d) => d.date === '2026-12-20');
+  assert.ok(day20);
+  assert.ok(day20.distanceKm > 70 && day20.distanceKm < 85, `Expected interpolated gap distance on 2026-12-20, got ${day20.distanceKm}`);
+
   const day28 = overview.daily.find((d) => d.date === '2026-12-28');
   assert.ok(day28);
-  assert.equal(day28.distanceKm, 700);
-  assert.equal(day28.consumedKwh, 10);
-  assert.equal(day28.kwhSource, 'trips');
+  assert.ok(day28.distanceKm > 530 && day28.distanceKm < 560, `Expected residual distance on 2026-12-28, got ${day28.distanceKm}`);
+  assert.ok(day28.consumedKwh > 10, `Expected blended kWh > 10 on 2026-12-28, got ${day28.consumedKwh}`);
+  assert.equal(day28.kwhSource, 'blended');
   assert.ok(day28.estimatedCostTry > 0);
+  assert.ok(overview.period.untrackedDistanceKm > 600);
   db.close();
 });
 
@@ -427,4 +432,125 @@ test('supports PUT /api/v1/invoices/:id in-place edit and POST copy with unique 
   assert.equal(notFound.status, 404);
   db.close();
 });
+
+test('computes distinct period-scoped KPIs, providers, idle fees, and blended partial-day energy', async () => {
+  const db = createDb();
+  const nowMs = Date.parse('2026-12-29T18:00:00Z');
+
+  await ingestInvoicesPayload(
+    db,
+    {
+      sarj_kayitlari: [
+        { tarih: '2026-12-27', saglayici: 'B-Force', fatura_no: 'BF-7D', kwh: 50, tutar_tl: 450, tur: 'sarj' },
+        { tarih: '2026-12-10', saglayici: 'Trugo', fatura_no: 'TR-30D', kwh: 60, tutar_tl: 720, tur: 'sarj' },
+        { tarih: '2026-10-24', saglayici: 'Zeplin', fatura_no: 'ZP-IDLE', kwh: 0, tutar_tl: 180, tur: 'isgaliye' },
+        { tarih: '2026-10-15', saglayici: 'Zeplin', fatura_no: 'ZP-90D', kwh: 40, tutar_tl: 200, tur: 'sarj' },
+      ],
+      hediye_kartlari: [
+        { tarih: null, saglayici: 'Trugo', fatura_no: 'GIFT-1', kwh: 400, tutar_tl: 5400, tur: 'hediye_karti' },
+      ],
+      kilometre_gecmisi: [
+        { tarih: '2026-11-15', odometer_km: 4500, kaynak: 'json' },
+        { tarih: '2026-12-28', odometer_km: 7000, kaynak: 'json' },
+      ],
+    },
+    nowMs
+  );
+
+  // Add live observations and a partial trip on 2026-12-29 (odo moves 100 km, trip covers only 20 km)
+  await db
+    .prepare(
+      `INSERT INTO telemetry_observations (source_key, vehicle_measured_at_ms, received_at_ms, driving_state, odometer_km)
+       VALUES ('live', ?, ?, 'DRIVING', 7000), ('live', ?, ?, 'PARKED', 7100)`
+    )
+    .bind(
+      Date.parse('2026-12-29T08:00:00Z'), nowMs,
+      Date.parse('2026-12-29T10:00:00Z'), nowMs
+    )
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO trips (
+         id, source_key, dedup_key, ended_measured_at_ms, recorded_at_ms,
+         duration_minutes, distance_km, actual_consumption_kwh_per_100km,
+         hvac_summary, hvac_segments_json, data_status_label, model_version
+       ) VALUES ('p-trip-1', 'live', 'pd-1', ?, ?, 25, 20, 20, 'OK', '[]', 'Puanlandı', 'v1')`
+    )
+    .bind(Date.parse('2026-12-29T09:00:00Z'), nowMs)
+    .run();
+
+  const p7 = await getCostOverview(db, 7, nowMs);
+  const p30 = await getCostOverview(db, 30, nowMs);
+  const p90 = await getCostOverview(db, 90, nowMs);
+  const pAll = await getCostOverview(db, 3650, nowMs);
+
+  // Total cost, unit price, idle fees, and providers must differ by period
+  assert.equal(p7.period.totalTry, 450);
+  assert.equal(p7.period.blendedTryPerKwh, 9.0);
+  assert.equal(p7.period.idleFeesTry, 0);
+  assert.equal(p7.period.providers.length, 1);
+  assert.equal(p7.period.providers[0].provider, 'B-Force');
+
+  assert.equal(p30.period.totalTry, 1170);
+  assert.equal(p30.period.blendedTryPerKwh, 10.64);
+  assert.equal(p30.period.idleFeesTry, 0);
+  assert.equal(p30.period.providers.length, 2);
+
+  assert.equal(p90.period.totalTry, 1550);
+  assert.equal(p90.period.idleFeesTry, 180);
+  assert.equal(p90.period.providers.length, 3);
+
+  assert.equal(pAll.period.totalTry, 6950);
+  assert.equal(pAll.period.giftCardCount, 1);
+  assert.equal(pAll.period.idleFeesTry, 180);
+
+  assert.ok(p7.period.costPerKmTry !== null && p30.period.costPerKmTry !== null && p90.period.costPerKmTry !== null);
+  assert.notEqual(p7.period.costPerKmTry, pAll.period.costPerKmTry);
+  assert.notEqual(p30.period.totalTry, p90.period.totalTry);
+
+  // Partial day 2026-12-29 blends 20 km trip (4 kWh) + 80 km untracked * rate
+  const day29 = p7.daily.find((d) => d.date === '2026-12-29');
+  assert.ok(day29);
+  assert.equal(day29.distanceKm, 100);
+  assert.equal(day29.kwhSource, 'blended');
+  assert.ok(day29.consumedKwh > 15, `Expected blended energy > 15 kWh, got ${day29.consumedKwh}`);
+  assert.ok(p7.period.untrackedDistanceKm >= 80);
+  db.close();
+});
+
+test('detects offline charging session from SoC jump when live isCharging was missed', async () => {
+  const db = createDb();
+  const ts = Date.parse('2026-12-29T12:00:00Z');
+  const sample: TelemetrySample = {
+    vehicleMeasuredAtMs: ts,
+    powerState: 'PARKED',
+    isReadyToDrive: false,
+    speedKmh: 0,
+    odometerKm: 7010,
+    batterySoc: 78,
+    batterySocRaw: 78,
+    batteryCapacityKwh: 88.5,
+    isCharging: false,
+    chargePowerKw: 0,
+    outsideTempC: 10,
+    cabinTempC: 18,
+    setpointTempC: null,
+    hvacActive: null,
+    hvacAuto: null,
+    fanSpeed: null,
+    lastCompletedTrip: null,
+  };
+  await trackChargingSessionSample(db, 'live', null, sample, 7010, ts, {
+    prevSoc: 52,
+    prevOdoKm: 7000,
+  });
+  const overview = await getCostOverview(db, 7, ts);
+  assert.equal(overview.chargingSessions.length, 1);
+  assert.equal(overview.chargingSessions[0].socStart, 52);
+  assert.equal(overview.chargingSessions[0].socEnd, 78);
+  assert.ok(overview.chargingSessions[0].estimatedKwh > 24);
+  assert.ok(overview.period.unmatchedChargingKwh > 24);
+  db.close();
+});
+
 

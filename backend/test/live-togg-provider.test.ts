@@ -19,6 +19,7 @@ import {
   PARKED_POLL_INTERVAL_MS,
   listStoredTrips,
   loadHistoricalCalibrationFeatures,
+  repairHistoricalMissingTelemetryTrips,
   runScheduledPollTick,
 } from '../src/polling/polling-engine.ts';
 import { handleFetch, handleScheduled } from '../src/index.ts';
@@ -1189,6 +1190,245 @@ describe('LiveToggCloudTelemetryProvider — Secrets, OAuth Rotation & Read-Only
       calFeatures.some((f) => f.id === 'odo-seg-666749-667770'),
       'Measured odometer+SoC trip must be included in calibration features'
     );
+
+    db.close();
+  });
+
+  it('recovers missing mid-drive telemetry duration, repairs distorted odo-seg rows, and stitches cellular blackout splits', async () => {
+    const db = createMigratedDb();
+    const baseMs = Date.parse('2026-12-29T06:30:00Z');
+    let nextPayload: Record<string, unknown> = {};
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/openid-connect/token')) {
+        const expSec = Math.floor((baseMs + 7200_000) / 1000);
+        return new Response(
+          JSON.stringify({
+            access_token: makeFakeJwt(expSec),
+            refresh_token: 'outage-rotated',
+            expires_in: 7200,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify(nextPayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const makeShape = (opts: {
+      ts: number;
+      odoMeters: number;
+      soc: number;
+      rangeKm: number;
+      outC: number;
+      cabC: number;
+      curTripMeters: number;
+      curTripHours: number;
+      curTripMins: number;
+      curTripConsRaw: number;
+    }): Record<string, unknown> => ({
+      data: {
+        timestamp: opts.ts,
+        telemetry: {
+          obcState: { content: { chargeMode: { chargeModeEnumValue: 'CHRGMODE_STANDBY' } } },
+          battery: { content: { batteryStateOfCharge: { batteryStateOfChargeValue: opts.soc } } },
+          vehicleRange: { content: { range: { estimatedRange: opts.rangeKm } } },
+          odometerStatus: {
+            odometerStatusContent: {
+              odometer: { odometerValue: opts.odoMeters },
+              outsideTemp: { outsideTempValue: opts.outC },
+              insideTemp: { insideTempValue: opts.cabC },
+            },
+          },
+          location: {
+            content: {
+              latitude: { latitudeValue: 39.9 },
+              longitude: { longitudeValue: 32.7 },
+            },
+          },
+        },
+        lastTripInfo: {
+          currentTrip: {
+            distance: opts.curTripMeters,
+            duration: { hours: opts.curTripHours, minutes: opts.curTripMins },
+            avgConsumptions: opts.curTripConsRaw,
+          },
+        },
+      },
+    });
+
+    const env: Env = {
+      DB: db,
+      TELEMETRY_PROVIDER: 'live',
+      TOGG_VIN: 'NL1T10F0000991122',
+      TOGG_REFRESH_TOKEN: 'outage-initial',
+    };
+    const provider = new LiveToggCloudTelemetryProvider(db, env, mockFetch);
+
+    // Seed a realistic historical trip so mean-speed recovery has calibration data
+    await db
+      .prepare(
+        `INSERT INTO trips (
+           id, source_key, source_trip_id, dedup_key, started_measured_at_ms, ended_measured_at_ms,
+           recorded_at_ms, duration_minutes, distance_km, actual_consumption_kwh_per_100km,
+           avg_speed_kmh, observation_count, observation_coverage_ratio, hvac_summary,
+           hvac_segments_json, data_status_label, model_version
+         ) VALUES ('hist-1', ?, 'odo-seg-700000-703000', 'd-hist-1', ?, ?, ?, 40, 30, 19.5, 45.0, 20, 1.0, 'OK', '[]', 'Puanlandı', 'v1')`
+      )
+      .bind(provider.sourceKey, baseMs - 6 * 3600_000, baseMs - 5 * 3600_000 - 20 * 60_000, baseMs)
+      .run();
+
+    // (a) Parked at 7103.155 km, then zero intermediate uploads until arriving at 7138.821 km (35.67 km drive, SoC 41% -> 30%)
+    nextPayload = makeShape({
+      ts: baseMs,
+      odoMeters: 7_103_155,
+      soc: 41,
+      rangeKm: 165,
+      outC: 6.0,
+      cabC: 21.0,
+      curTripMeters: 7_090_000,
+      curTripHours: 208,
+      curTripMins: 0,
+      curTripConsRaw: 210,
+    });
+    const t0 = await runScheduledPollTick(db, provider, { nowMs: baseMs + 5_000 });
+    assert.equal(t0.outcome, 'POLLED_PARKED');
+
+    // Arrival 50 minutes later with NO intermediate cellular samples
+    const arriveMs = baseMs + 50 * 60_000;
+    nextPayload = makeShape({
+      ts: arriveMs,
+      odoMeters: 7_138_821,
+      soc: 30,
+      rangeKm: 120,
+      outC: 5.5,
+      cabC: 22.0,
+      curTripMeters: 7_125_666,
+      curTripHours: 208,
+      curTripMins: 48,
+      curTripConsRaw: 212,
+    });
+    const t1 = await runScheduledPollTick(db, provider, { nowMs: arriveMs + 5_000 });
+    assert.equal(t1.outcome, 'POLLED_DRIVING');
+
+    const t1Park = await runScheduledPollTick(db, provider, {
+      nowMs: arriveMs + 4 * 60_000 + 15_000,
+    });
+    assert.equal(t1Park.outcome, 'POLLED_PARKED');
+    assert.equal(t1Park.recordedTripId, 'odo-seg-710316-713882');
+
+    const missingTrip = (await listStoredTrips(db, 10)).find((t) => t.id === 'odo-seg-710316-713882');
+    assert.ok(missingTrip, 'Expected odo-seg-710316-713882 to be recorded');
+    assert.ok(missingTrip.durationMinutes >= 20, `Expected realistic duration >= 20m, got ${missingTrip.durationMinutes}`);
+    assert.ok(
+      missingTrip.avgSpeedKmh !== null && missingTrip.avgSpeedKmh > 20 && missingTrip.avgSpeedKmh < 130,
+      `Expected realistic avgSpeedKmh, got ${missingTrip.avgSpeedKmh}`
+    );
+    assert.equal(missingTrip.dataStatusLabel, 'Eksik telemetri');
+
+    // (b) Repair legacy distorted row (duration=5, speed=428, obs=1, label='Klima verisi yetersiz')
+    await db
+      .prepare(
+        `INSERT INTO trips (
+           id, source_key, source_trip_id, dedup_key, started_measured_at_ms, ended_measured_at_ms,
+           recorded_at_ms, duration_minutes, distance_km, actual_consumption_kwh_per_100km,
+           avg_speed_kmh, observation_count, observation_coverage_ratio, hvac_summary,
+           hvac_segments_json, data_status_label, model_version
+         ) VALUES ('odo-seg-715000-718567', ?, 'odo-seg-715000-718567', 'd-legacy-1', ?, ?, ?, 5, 35.67, 27.3, 428.0, 1, 0.2, 'Klima verisi yetersiz', '[]', 'Klima verisi yetersiz', 'v1')`
+      )
+      .bind(provider.sourceKey, arriveMs + 60 * 60_000, arriveMs + 65 * 60_000, arriveMs + 65 * 60_000)
+      .run();
+
+    const repaired = await repairHistoricalMissingTelemetryTrips(db);
+    assert.ok(repaired >= 1, `Expected at least 1 repaired row, got ${repaired}`);
+    const healedRow = (await listStoredTrips(db, 10)).find((t) => t.id === 'odo-seg-715000-718567');
+    assert.ok(healedRow);
+    assert.ok(healedRow.durationMinutes > 15, `Expected repaired duration > 15m, got ${healedRow.durationMinutes}`);
+    assert.ok(
+      healedRow.avgSpeedKmh !== null && healedRow.avgSpeedKmh < 120,
+      `Expected repaired avgSpeedKmh < 120, got ${healedRow.avgSpeedKmh}`
+    );
+    assert.equal(healedRow.dataStatusLabel, 'Eksik telemetri');
+
+    // (c) Mid-drive cellular blackout splits stitch into one unified odo-seg- trip
+    const b0Ms = arriveMs + 3 * 3600_000;
+    await db
+      .prepare(
+        `UPDATE poller_state
+         SET driving_state = 'PARKED', last_odometer_km = 7200.0, latest_snapshot_json = ?, next_poll_at_ms = 0
+         WHERE id = ?`
+      )
+      .bind(
+        JSON.stringify({
+          vehicleMeasuredAtMs: b0Ms,
+          drivingState: 'PARKED',
+          batterySoc: 60,
+          batterySocRaw: 60,
+          estimatedRangeKm: 250,
+          isCharging: false,
+          chargePowerKw: null,
+          lowVoltageSoc: 98,
+          isLocked: null,
+          odometerKm: 7200.0,
+          outsideTempC: 8.0,
+          cabinTempC: 21.0,
+          latitude: 39.9,
+          longitude: 32.7,
+        }),
+        provider.sourceKey
+      )
+      .run();
+
+    // Leg 1 moves 7200 -> 7210 km in 10 minutes
+    nextPayload = makeShape({
+      ts: b0Ms + 10 * 60_000,
+      odoMeters: 7_210_000,
+      soc: 57,
+      rangeKm: 238,
+      outC: 8.0,
+      cabC: 21.0,
+      curTripMeters: 7_190_000,
+      curTripHours: 210,
+      curTripMins: 10,
+      curTripConsRaw: 200,
+    });
+    const b1 = await runScheduledPollTick(db, provider, { nowMs: b0Ms + 10 * 60_000 + 5_000 });
+    assert.equal(b1.outcome, 'POLLED_DRIVING');
+
+    // Cellular blackout (> 4 min stale timestamp) forces premature park -> records odo-seg-720000-721000
+    const b1Park = await runScheduledPollTick(db, provider, { nowMs: b0Ms + 14 * 60_000 + 30_000 });
+    assert.equal(b1Park.outcome, 'POLLED_PARKED');
+    assert.equal(b1Park.recordedTripId, 'odo-seg-720000-721000');
+
+    // Signal returns 10 minutes later at 7220 km (60 km/h blackout travel speed, zero stationary obs at 7210 km, after 5m parked poll interval)
+    const b2Ms = b0Ms + 20 * 60_000;
+    nextPayload = makeShape({
+      ts: b2Ms,
+      odoMeters: 7_220_000,
+      soc: 54,
+      rangeKm: 225,
+      outC: 8.0,
+      cabC: 21.0,
+      curTripMeters: 7_200_000,
+      curTripHours: 210,
+      curTripMins: 20,
+      curTripConsRaw: 200,
+    });
+    const b2 = await runScheduledPollTick(db, provider, { nowMs: b2Ms + 5_000 });
+    assert.equal(b2.outcome, 'POLLED_DRIVING');
+
+    const b2Park = await runScheduledPollTick(db, provider, { nowMs: b2Ms + 4 * 60_000 + 30_000 });
+    assert.equal(b2Park.outcome, 'POLLED_PARKED');
+
+    const stitchedTrips = (await listStoredTrips(db, 10)).filter((t) =>
+      t.id.startsWith('odo-seg-720000-') || t.id.startsWith('odo-seg-721000-')
+    );
+    assert.equal(stitchedTrips.length, 1, `Expected blackout split to stitch into 1 trip, got ${stitchedTrips.map((t) => t.id).join(', ')}`);
+    assert.equal(stitchedTrips[0].id, 'odo-seg-720000-722000');
+    assert.equal(stitchedTrips[0].distanceKm, 20);
 
     db.close();
   });

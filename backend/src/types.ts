@@ -342,7 +342,7 @@ export interface DailyCostEntry {
   distanceKm: number;
   tripCount: number;
   consumedKwh: number;
-  kwhSource: 'trips' | 'estimated' | 'none';
+  kwhSource: 'trips' | 'blended' | 'estimated' | 'none';
   estimatedCostTry: number;
   estimatedCostPerKmTry: number | null;
   invoicedTry: number;
@@ -387,6 +387,19 @@ export interface CostOverviewPayload {
     invoicedKwh: number;
     invoiceCount: number;
     effectiveTryPerKwh: number;
+    totalTry: number;
+    totalTryExclIdle: number;
+    idleFeesTry: number;
+    giftCardCount: number;
+    energyInvoiceCount: number;
+    blendedTryPerKwh: number | null;
+    costPerKmTry: number | null;
+    avgKwhPer100Km: number | null;
+    trackedTripDistanceKm: number;
+    untrackedDistanceKm: number;
+    unmatchedChargingKwh: number;
+    unmatchedChargingEstTry: number;
+    providers: ProviderCostSummary[];
   };
   daily: DailyCostEntry[];
   providers: ProviderCostSummary[];

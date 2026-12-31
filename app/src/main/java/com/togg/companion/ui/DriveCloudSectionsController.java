@@ -96,7 +96,7 @@ final class DriveCloudSectionsController {
 
     void onPullToRefresh() {
         if (tripsExpanded) {
-            fetchTrips();
+            fetchTrips(true);
         } else {
             tripsDirty = true;
         }
@@ -257,6 +257,10 @@ final class DriveCloudSectionsController {
     }
 
     private void fetchTrips() {
+        fetchTrips(false);
+    }
+
+    private void fetchTrips(boolean forceRefresh) {
         if (tripsLoading) return;
         if (!storage.hasTripBackendConfig()) {
             tripsLoadedOnce = true;
@@ -268,7 +272,7 @@ final class DriveCloudSectionsController {
         }
         tripsLoading = true;
         tvTripsStatus.setText("Yükleniyor...");
-        client.fetchTrips(60, new TripBackendApiClient.TripListCallback() {
+        client.fetchTrips(60, forceRefresh, new TripBackendApiClient.TripListCallback() {
             @Override
             public void onSuccess(TripEfficiencyRecord.TripListPayload payload) {
                 activity.runOnUiThread(() -> {
@@ -359,9 +363,46 @@ final class DriveCloudSectionsController {
             return;
         }
 
+        if (status != null && status.latestVehicle != null
+                && "PARKED".equals(status.latestVehicle.drivingState)
+                && Double.isFinite(status.latestVehicle.odometerKm)) {
+            double[] firstBounds = TripEfficiencyRecord.parseOdoSegmentBoundsKm(trips.get(0).id);
+            if (firstBounds != null) {
+                double topGap = status.latestVehicle.odometerKm - firstBounds[1];
+                if (topGap >= 1.0) {
+                    tripsList.addView(buildOdoGapRow(topGap));
+                }
+            }
+        }
+
+        Double prevStartKm = null;
         for (TripEfficiencyRecord t : trips) {
+            double[] bounds = TripEfficiencyRecord.parseOdoSegmentBoundsKm(t.id);
+            if (bounds != null && prevStartKm != null) {
+                double midGap = prevStartKm - bounds[1];
+                if (midGap >= 1.0) {
+                    tripsList.addView(buildOdoGapRow(midGap));
+                }
+            }
+            if (bounds != null) {
+                prevStartKm = bounds[0];
+            }
             tripsList.addView(buildTripRow(t));
         }
+    }
+
+    private View buildOdoGapRow(double gapKm) {
+        TextView tv = makeText(
+                String.format(TR, "Telemetri kesintisi · +%.1f km (sayaçtan maliyete dahil edildi)", gapKm),
+                R.color.text_muted, 11f, false);
+        tv.setBackgroundResource(R.drawable.tile_bg);
+        tv.setPadding(dp(12), dp(8), dp(12), dp(8));
+        tv.setAlpha(0.75f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        tv.setLayoutParams(lp);
+        return tv;
     }
 
     private View buildLatestSnapshotRow(TripEfficiencyRecord.LatestVehicleSnapshot snap) {
@@ -524,9 +565,15 @@ final class DriveCloudSectionsController {
         scoreHero.addView(scoreNum);
 
         TextView scoreCap = new TextView(activity);
-        scoreCap.setText(t.hasScore()
-                ? "Verimlilik Yüzdesi · Her Pazartesi 06:00 güncellenir"
-                : "Puan hesaplanmadı · Her Pazartesi 06:00 güncellenir");
+        String capText;
+        if (t.hasScore()) {
+            capText = "Verimlilik Yüzdesi · Her Pazartesi 06:00 güncellenir";
+        } else if ("Eksik telemetri".equals(t.dataStatusLabel)) {
+            capText = "Sürüş sırasında araç telemetrisi yüklenmedi; mesafe ve maliyet sayaçtan korundu.";
+        } else {
+            capText = "Puan hesaplanmadı · Her Pazartesi 06:00 güncellenir";
+        }
+        scoreCap.setText(capText);
         scoreCap.setTextColor(activity.getColor(R.color.text_muted));
         scoreCap.setTextSize(11.5f);
         scoreCap.setPadding(0, Math.round(6 * d), 0, 0);
@@ -617,24 +664,61 @@ final class DriveCloudSectionsController {
 
     private void renderCosts(CostOverviewRecord data) {
         costsContent.removeAllViews();
-        CostOverviewRecord.LifetimeSummary life = data.lifetime;
         CostOverviewRecord.PeriodSummary period = data.period;
 
-        tvCostsBadge.setText(fmtTry(period.estimatedCostTry));
+        boolean hasPeriodInvoices = period.totalTry > 0 || selectedDays >= 3650;
+        String totalValue = hasPeriodInvoices
+                ? fmtTry(period.totalTry)
+                : (period.estimatedCostTry > 0 ? "~" + fmtTry(period.estimatedCostTry) : fmtTry(0));
+        String totalSub = hasPeriodInvoices
+                ? String.format(TR, "%d fatura · %.1f kWh%s",
+                        period.energyInvoiceCount,
+                        period.invoicedKwh,
+                        period.unmatchedChargingKwh >= 1.0
+                                ? String.format(TR, " (+%.0f bekleyen)", period.unmatchedChargingKwh)
+                                : "")
+                : "Dönemde fatura yok (tahmini)";
+
+        String perKmVal = period.costPerKmTry != null
+                ? String.format(TR, "%.2f TL/km", period.costPerKmTry)
+                : (period.estimatedCostPerKmTry != null
+                        ? String.format(TR, "~%.2f TL/km", period.estimatedCostPerKmTry)
+                        : "—");
+        String perKmSub = period.costPerKmTry != null
+                ? (period.avgKwhPer100Km != null
+                        ? String.format(TR, "Ort. %.1f kWh/100km", period.avgKwhPer100Km)
+                        : "Sayaç bekleniyor")
+                : (period.avgKwhPer100Km != null
+                        ? String.format(TR, "Tahmini · %.1f kWh/100km", period.avgKwhPer100Km)
+                        : "Tahmini tüketim");
+
+        double unitPrice = period.blendedTryPerKwh != null ? period.blendedTryPerKwh : period.effectiveTryPerKwh;
+        String unitSub = period.blendedTryPerKwh == null
+                ? "Genel ort. (fatura yok)"
+                : (period.idleFeesTry > 0 ? "İşgaliye: " + fmtTry(period.idleFeesTry) : "İşgaliye yok");
+
+        String periodTitle = selectedDays >= 3650 ? "Dönem (Tümü)" : "Son " + selectedDays + " Gün";
+        String periodSub = String.format(TR, "%.0f km · %.1f kWh%s",
+                period.distanceKm,
+                period.consumedKwh,
+                period.untrackedDistanceKm >= 2.0
+                        ? String.format(TR, " · +%.0f sayaçtan", period.untrackedDistanceKm)
+                        : "");
+
+        tvCostsBadge.setText(totalValue);
         String odoText = data.currentOdometerKm != null
                 ? String.format(TR, "Sayaç: %,.0f km", data.currentOdometerKm)
                 : "Sayaç bekleniyor";
-        tvCostsStatus.setText(odoText + " · " + life.invoiceCount + " fatura");
+        String statusText = odoText + " · " + period.energyInvoiceCount + " fatura";
+        if (period.untrackedDistanceKm >= 2.0) {
+            statusText += String.format(TR, " · +%.0f km sayaçtan tamamlandı", period.untrackedDistanceKm);
+        }
+        tvCostsStatus.setText(statusText);
 
         LinearLayout row1 = new LinearLayout(activity);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(makeKpiTile("Toplam Maliyet", fmtTry(life.totalTry),
-                String.format(TR, "%d fatura · %.1f kWh", life.invoiceCount, life.totalKwh)),
-                kpiLp(true));
-        row1.addView(makeKpiTile("Gerçek TL / km",
-                life.costPerKmTry != null ? String.format(TR, "%.2f TL/km", life.costPerKmTry) : "—",
-                life.avgKwhPer100Km != null ? String.format(TR, "Ort. %.1f kWh/100km", life.avgKwhPer100Km) : "Sayaç bekleniyor"),
-                kpiLp(false));
+        row1.addView(makeKpiTile("Toplam Maliyet", totalValue, totalSub), kpiLp(true));
+        row1.addView(makeKpiTile("Gerçek TL / km", perKmVal, perKmSub), kpiLp(false));
         costsContent.addView(row1);
 
         LinearLayout row2 = new LinearLayout(activity);
@@ -644,20 +728,16 @@ final class DriveCloudSectionsController {
         r2Lp.topMargin = dp(8);
         r2Lp.bottomMargin = dp(10);
         row2.setLayoutParams(r2Lp);
-        double unitPrice = life.blendedTryPerKwh != null ? life.blendedTryPerKwh : period.effectiveTryPerKwh;
-        row2.addView(makeKpiTile("Ort. Birim Fiyat", String.format(TR, "%.2f TL/kWh", unitPrice),
-                life.idleFeesTry > 0 ? "İşgaliye: " + fmtTry(life.idleFeesTry) : "İşgaliye yok"),
-                kpiLp(true));
-        String periodTitle = selectedDays >= 3650 ? "Dönem (Tümü)" : "Son " + selectedDays + " Gün";
-        row2.addView(makeKpiTile(periodTitle, fmtTry(period.estimatedCostTry),
-                String.format(TR, "%.0f km · %.1f kWh", period.distanceKm, period.consumedKwh)),
-                kpiLp(false));
+        row2.addView(makeKpiTile("Ort. Birim Fiyat", String.format(TR, "%.2f TL/kWh", unitPrice), unitSub), kpiLp(true));
+        row2.addView(makeKpiTile(periodTitle, fmtTry(period.estimatedCostTry), periodSub), kpiLp(false));
         costsContent.addView(row2);
 
-        if (!data.providers.isEmpty()) {
+        List<CostOverviewRecord.ProviderSummary> providers =
+                !period.providers.isEmpty() || selectedDays < 3650 ? period.providers : data.providers;
+        if (!providers.isEmpty()) {
             LinearLayout provBox = makeInnerSection();
             provBox.addView(makeText("Sağlayıcı Karşılaştırması", R.color.accent_togg, 12.5f, true));
-            for (CostOverviewRecord.ProviderSummary p : data.providers) {
+            for (CostOverviewRecord.ProviderSummary p : providers) {
                 LinearLayout line = new LinearLayout(activity);
                 line.setOrientation(LinearLayout.HORIZONTAL);
                 line.setPadding(0, dp(6), 0, dp(2));
@@ -688,8 +768,12 @@ final class DriveCloudSectionsController {
                 String left = d.date + (d.distanceKm > 0 ? String.format(TR, " · %.1f km", d.distanceKm) : "");
                 row.addView(makeText(left, R.color.text_primary, 12f, true),
                         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                boolean isEstOrBlended = "estimated".equals(d.kwhSource) || "blended".equals(d.kwhSource);
                 StringBuilder right = new StringBuilder();
-                if (d.estimatedCostTry > 0) right.append(fmtTry(d.estimatedCostTry));
+                if (d.estimatedCostTry > 0) {
+                    if (isEstOrBlended) right.append("~");
+                    right.append(fmtTry(d.estimatedCostTry));
+                }
                 if (d.invoicedTry > 0) {
                     if (right.length() > 0) right.append(" | ");
                     right.append("Fatura ").append(fmtTry(d.invoicedTry));

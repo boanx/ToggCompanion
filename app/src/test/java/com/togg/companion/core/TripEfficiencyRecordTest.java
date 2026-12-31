@@ -286,4 +286,15 @@ public class TripEfficiencyRecordTest {
         assertEquals(14, payload.status.weeklyCurve.sampleCount);
         assertFalse(payload.status.weeklyCurve.isBootstrap);
     }
+
+    @Test
+    public void parsesOdoSegmentBoundsKm() {
+        double[] bounds = TripEfficiencyRecord.parseOdoSegmentBoundsKm("odo-seg-710316-713882");
+        assertNotNull(bounds);
+        assertEquals(7103.16, bounds[0], 0.001);
+        assertEquals(7138.82, bounds[1], 0.001);
+        assertNull(TripEfficiencyRecord.parseOdoSegmentBoundsKm("odo-35779-17.01-29-30.0"));
+        assertNull(TripEfficiencyRecord.parseOdoSegmentBoundsKm("syn-trip-001"));
+        assertNull(TripEfficiencyRecord.parseOdoSegmentBoundsKm("odo-seg-bad-input"));
+    }
 }

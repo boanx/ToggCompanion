@@ -59,13 +59,18 @@ public final class TripBackendApiClient {
     }
 
     public void fetchTrips(int limit, TripListCallback callback) {
+        fetchTrips(limit, false, callback);
+    }
+
+    public void fetchTrips(int limit, boolean forceRefresh, TripListCallback callback) {
         if (callback == null) return;
         final int clampedLimit = Math.max(1, Math.min(100, limit));
+        final String query = "/api/v1/trips?limit=" + clampedLimit + (forceRefresh ? "&refresh=1" : "");
         new Thread(() -> {
             try {
                 String baseUrl = normalizeAndValidateBaseUrl(storage.getTripBackendUrl());
                 String token = requireApiToken(storage.getTripBackendToken());
-                String body = executeReadOnlyGet(baseUrl + "/api/v1/trips?limit=" + clampedLimit, token);
+                String body = executeReadOnlyGet(baseUrl + query, token);
                 TripEfficiencyRecord.TripListPayload parsed = TripEfficiencyRecord.parseTripsPayload(body);
                 callback.onSuccess(parsed);
             } catch (IllegalArgumentException configError) {

@@ -19,6 +19,7 @@ import {
   getStoredTripById,
   getWeeklyCurveStatus,
   listStoredTrips,
+  repairHistoricalMissingTelemetryTrips,
   runScheduledPollTick,
   setDriveWatchMode,
 } from './polling/polling-engine.ts';
@@ -490,6 +491,52 @@ export async function handleFetch(
       const rawLimit = Number(url.searchParams.get('limit') ?? '50');
       const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
       const nowMs = Date.now();
+      const forceRefresh = url.searchParams.get('refresh') === '1';
+
+      if (forceRefresh) {
+        try {
+          const provider = await resolveTelemetryProviderAsync(env, fetchFn);
+          const pState = await env.DB.prepare(
+            `SELECT last_attempt_at_ms, consecutive_failures, next_poll_at_ms
+             FROM poller_state WHERE id = ? LIMIT 1`
+          )
+            .bind(provider.sourceKey)
+            .first<{
+              last_attempt_at_ms: number | null;
+              consecutive_failures: number | null;
+              next_poll_at_ms: number | null;
+            }>();
+          const lastAttemptMs =
+            pState && pState.last_attempt_at_ms !== null && pState.last_attempt_at_ms !== undefined
+              ? Number(pState.last_attempt_at_ms)
+              : null;
+          const failures = pState ? Number(pState.consecutive_failures ?? 0) : 0;
+          const shouldPoll =
+            lastAttemptMs === null ||
+            nowMs - lastAttemptMs >= 60_000 ||
+            (failures > 0 && nowMs - lastAttemptMs >= MANUAL_POLL_COOLDOWN_MS);
+          if (shouldPoll) {
+            if (pState) {
+              await env.DB.prepare(
+                `UPDATE poller_state SET next_poll_at_ms = MIN(next_poll_at_ms, ?) WHERE id = ?`
+              )
+                .bind(nowMs, provider.sourceKey)
+                .run();
+            }
+            await runScheduledPollTick(env.DB, provider, {
+              nowMs,
+              timeoutMs: boundedTimeoutMs,
+              env,
+              fetchFn,
+            });
+          }
+        } catch {
+          // Non-fatal: still return stored trips and status even if refresh poll fails.
+        }
+      }
+
+      await repairHistoricalMissingTelemetryTrips(env.DB).catch(() => 0);
+
       const trips = await listStoredTrips(env.DB, limit);
       const poller = await env.DB.prepare(
         `SELECT * FROM poller_state ORDER BY updated_at_ms DESC LIMIT 1`

@@ -43,6 +43,7 @@ const costSettingsForm = document.getElementById('cost-settings-form');
 
 let activeToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
 let cachedTrips = [];
+let latestPollerStatus = null;
 let selectedTripId = null;
 let currentWatchActive = false;
 let activeView = 'trips';
@@ -198,10 +199,12 @@ function clearSession(errorMsg = '') {
   }
 }
 
-async function loadTrips() {
-  const data = await apiGet('/api/v1/trips?limit=60');
+async function loadTrips(forceRefresh = false) {
+  const query = forceRefresh ? '/api/v1/trips?limit=60&refresh=1' : '/api/v1/trips?limit=60';
+  const data = await apiGet(query);
   cachedTrips = Array.isArray(data.trips) ? data.trips : [];
   const st = data.status || {};
+  latestPollerStatus = st;
 
   authPanel.classList.add('hidden');
   headerActions.classList.remove('hidden');
@@ -383,9 +386,55 @@ function statusPillClass(trip) {
   return 'pill pill-muted';
 }
 
+function parseOdoSegmentBoundsKm(trip) {
+  const rawId = (trip && (trip.sourceTripId || trip.id)) || '';
+  if (!rawId.startsWith('odo-seg-')) return null;
+  const parts = rawId.split('-');
+  if (parts.length !== 4) return null;
+  const s = Number(parts[2]);
+  const e = Number(parts[3]);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || s < 0 || e < s) return null;
+  return [s / 100, e / 100];
+}
+
+function appendOdoGapRow(gapKm) {
+  const gap = document.createElement('div');
+  gap.className = 'trip-row uncalculated';
+  gap.setAttribute('aria-hidden', 'true');
+  const title = document.createElement('div');
+  title.className = 'trip-row-hvac';
+  title.textContent = `Telemetri kesintisi · +${fmtNum(gapKm, 1)} km (sayaçtan maliyete dahil edildi)`;
+  gap.appendChild(title);
+  tripListEl.appendChild(gap);
+}
+
 function renderTripList() {
   tripListEl.innerHTML = '';
+
+  const lv = latestPollerStatus && latestPollerStatus.latestVehicle ? latestPollerStatus.latestVehicle : null;
+  if (lv && lv.drivingState === 'PARKED' && Number.isFinite(Number(lv.odometerKm)) && cachedTrips.length > 0) {
+    const firstBounds = parseOdoSegmentBoundsKm(cachedTrips[0]);
+    if (firstBounds) {
+      const topGap = Number(lv.odometerKm) - firstBounds[1];
+      if (topGap >= 1.0) {
+        appendOdoGapRow(topGap);
+      }
+    }
+  }
+
+  let prevStartKm = null;
   for (const t of cachedTrips) {
+    const bounds = parseOdoSegmentBoundsKm(t);
+    if (bounds && prevStartKm !== null) {
+      const midGap = prevStartKm - bounds[1];
+      if (midGap >= 1.0) {
+        appendOdoGapRow(midGap);
+      }
+    }
+    if (bounds) {
+      prevStartKm = bounds[0];
+    }
+
     const btn = document.createElement('button');
     btn.type = 'button';
     const uncalc = t.efficiencyScore === null || t.efficiencyScore === undefined;
@@ -957,32 +1006,52 @@ async function loadCosts() {
   const data = await apiGet(`/api/v1/costs?days=${encodeURIComponent(costDaysParam)}`);
   fillSettingsForm(data.settings);
 
-  const life = data.lifetime || {};
   const period = data.period || {};
 
-  // KPI cards
+  // KPI cards (all bound to the selected timespan period)
   if (costKpiGrid) {
     costKpiGrid.innerHTML = '';
+    const hasPeriodInvoices = (period.totalTry > 0) || costDaysParam === 'all';
+    const invCount = period.energyInvoiceCount ?? period.invoiceCount ?? 0;
+    const unmatchedKwh = Number(period.unmatchedChargingKwh || 0);
+    const totalSub = hasPeriodInvoices
+      ? `${invCount} fatura · ${fmtNum(period.invoicedKwh, 1)} kWh${unmatchedKwh >= 1 ? ` (+${fmtNum(unmatchedKwh, 0)} kWh bekleyen)` : ''}`
+      : 'Dönemde fatura yok (tahmini)';
+    const unitVal = period.blendedTryPerKwh !== null && period.blendedTryPerKwh !== undefined
+      ? period.blendedTryPerKwh
+      : period.effectiveTryPerKwh;
+    const unitSub = period.blendedTryPerKwh === null || period.blendedTryPerKwh === undefined
+      ? 'Genel ort. (dönemde fatura yok)'
+      : (period.idleFeesTry > 0 ? `İşgaliye: ${fmtTry(period.idleFeesTry)}` : 'İşgaliye yok');
+    const untrackedKm = Number(period.untrackedDistanceKm || 0);
+    const periodSub = `${fmtNum(period.distanceKm, 0)} km · ${fmtNum(period.consumedKwh, 1)} kWh${untrackedKm >= 2 ? ` · +${fmtNum(untrackedKm, 0)} km sayaçtan` : ''}`;
+
     const cards = [
       {
         label: 'Toplam Maliyet',
-        value: fmtTry(life.totalTry),
-        sub: `${life.invoiceCount || 0} fatura · ${fmtNum(life.totalKwh, 1)} kWh`,
+        value: hasPeriodInvoices
+          ? fmtTry(period.totalTry ?? period.invoicedTry)
+          : (period.estimatedCostTry > 0 ? `~${fmtTry(period.estimatedCostTry)}` : fmtTry(0)),
+        sub: totalSub,
       },
       {
         label: 'Gerçek TL / km',
-        value: life.costPerKmTry !== null && life.costPerKmTry !== undefined ? `${fmtNum(life.costPerKmTry, 2)} TL/km` : '—',
-        sub: life.avgKwhPer100Km ? `Ort. ${fmtNum(life.avgKwhPer100Km, 1)} kWh/100 km` : 'Kilometre verisi bekleniyor',
+        value: period.costPerKmTry !== null && period.costPerKmTry !== undefined
+          ? `${fmtNum(period.costPerKmTry, 2)} TL/km`
+          : (period.estimatedCostPerKmTry ? `~${fmtNum(period.estimatedCostPerKmTry, 2)} TL/km` : '—'),
+        sub: period.costPerKmTry !== null && period.costPerKmTry !== undefined
+          ? (period.avgKwhPer100Km ? `Ort. ${fmtNum(period.avgKwhPer100Km, 1)} kWh/100 km` : 'Kilometre verisi bekleniyor')
+          : (period.avgKwhPer100Km ? `Tahmini · ${fmtNum(period.avgKwhPer100Km, 1)} kWh/100 km` : 'Tahmini tüketim'),
       },
       {
         label: 'Ort. Birim Fiyat',
-        value: life.blendedTryPerKwh !== null && life.blendedTryPerKwh !== undefined ? `${fmtNum(life.blendedTryPerKwh, 2)} TL/kWh` : `${fmtNum(period.effectiveTryPerKwh, 2)} TL/kWh`,
-        sub: life.idleFeesTry > 0 ? `İşgaliye: ${fmtTry(life.idleFeesTry)}` : 'İşgaliye yok',
+        value: `${fmtNum(unitVal, 2)} TL/kWh`,
+        sub: unitSub,
       },
       {
-        label: costDaysParam === 'all' ? 'Dönem Tahmini (Tümü)' : `Son ${costDaysParam} Gün Tahmini`,
+        label: costDaysParam === 'all' ? 'Dönem Sürüş Tahmini (Tümü)' : `Son ${costDaysParam} Gün Sürüş Tahmini`,
         value: fmtTry(period.estimatedCostTry),
-        sub: `${fmtNum(period.distanceKm, 0)} km · ${fmtNum(period.consumedKwh, 1)} kWh`,
+        sub: periodSub,
       },
     ];
     for (const c of cards) {
@@ -1027,8 +1096,9 @@ async function loadCosts() {
         const tr = makeEl('tr');
         tr.appendChild(makeEl('td', '', d.date));
         tr.appendChild(makeEl('td', 'num', d.distanceKm > 0 ? `${fmtNum(d.distanceKm, 1)} km` : '—'));
+        const isEstOrBlended = d.kwhSource === 'estimated' || d.kwhSource === 'blended';
         const kwhLabel = d.consumedKwh > 0
-          ? `${fmtNum(d.consumedKwh, 1)} kWh${d.kwhSource === 'estimated' ? '*' : ''}`
+          ? `${fmtNum(d.consumedKwh, 1)} kWh${isEstOrBlended ? '*' : ''}`
           : '—';
         tr.appendChild(makeEl('td', 'num', kwhLabel));
         tr.appendChild(makeEl('td', 'num', d.estimatedCostTry > 0 ? fmtTry(d.estimatedCostTry) : '—'));
@@ -1040,8 +1110,10 @@ async function loadCosts() {
     }
   }
 
-  // Provider breakdown
-  const providers = Array.isArray(data.providers) ? data.providers : [];
+  // Provider breakdown (period-scoped when provided)
+  const providers = Array.isArray(period.providers)
+    ? period.providers
+    : (Array.isArray(data.providers) ? data.providers : []);
   if (costProviderBadge) costProviderBadge.textContent = `${providers.length} sağlayıcı`;
   if (costProviderList) {
     costProviderList.innerHTML = '';
@@ -1360,7 +1432,7 @@ if (btnDriveWatch) {
 }
 
 btnRefresh.addEventListener('click', () => {
-  const task = activeView === 'costs' ? loadCosts() : loadTrips();
+  const task = activeView === 'costs' ? loadCosts() : loadTrips(true);
   task.catch((err) => {
     if (err.message !== 'UNAUTHORIZED') alert(err.message);
   });

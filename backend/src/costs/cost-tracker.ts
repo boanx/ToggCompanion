@@ -669,7 +669,8 @@ export async function trackChargingSessionSample(
   activeChargeJson: string | null | undefined,
   sample: TelemetrySample,
   odometerKm: number | null,
-  nowMs: number
+  nowMs: number,
+  prevContext?: { prevSoc?: number | null; prevOdoKm?: number | null }
 ): Promise<string | null> {
   const active = parseActiveChargeState(activeChargeJson);
   const soc = finiteOrNull(sample.batterySocRaw ?? sample.batterySoc);
@@ -716,19 +717,58 @@ export async function trackChargingSessionSample(
     return JSON.stringify(updated);
   }
 
-  // Not currently charging. If we were tracking a charging session, finalize it.
-  if (!active) return null;
+  let startedMs: number;
+  let endMs: number;
+  let socStart: number | null;
+  let socEnd: number | null;
+  let estimatedKwh: number;
+  let deltaSoc: number;
+  let maxPowerKw: number | null;
+  let sessionOdoKm: number | null;
+  let latitude: number | null;
+  let longitude: number | null;
 
-  const endMs = Math.max(active.lastMeasuredAtMs, sample.vehicleMeasuredAtMs);
-  const socEnd = soc ?? active.socLast;
-  const deltaSoc =
-    active.socStart !== null && socEnd !== null ? Math.max(0, socEnd - active.socStart) : 0;
-  const energyDelta =
-    active.energyStartKwh !== null && (energy ?? active.energyLastKwh) !== null
-      ? Math.max(0, (energy ?? active.energyLastKwh ?? 0) - active.energyStartKwh)
-      : 0;
-  const cap = active.capacityKwh ?? DEFAULT_CAPACITY_KWH;
-  const estimatedKwh = round(energyDelta > 0.5 ? energyDelta : (deltaSoc / 100) * cap, 2);
+  if (active) {
+    startedMs = active.startedMeasuredAtMs;
+    endMs = Math.max(active.lastMeasuredAtMs, sample.vehicleMeasuredAtMs);
+    socStart = active.socStart;
+    socEnd = soc ?? active.socLast;
+    deltaSoc = socStart !== null && socEnd !== null ? Math.max(0, socEnd - socStart) : 0;
+    const energyDelta =
+      active.energyStartKwh !== null && (energy ?? active.energyLastKwh) !== null
+        ? Math.max(0, (energy ?? active.energyLastKwh ?? 0) - active.energyStartKwh)
+        : 0;
+    const cap = active.capacityKwh ?? DEFAULT_CAPACITY_KWH;
+    estimatedKwh = round(energyDelta > 0.5 ? energyDelta : (deltaSoc / 100) * cap, 2);
+    maxPowerKw = active.maxPowerKw;
+    sessionOdoKm = odometerKm ?? active.odometerKm;
+    latitude = active.latitude;
+    longitude = active.longitude;
+  } else {
+    // Offline charging fallback: when telemetry uploads dropped while plugged in (e.g. garage),
+    // detect a >= 6% SoC jump with <= 40 km odometer gain between consecutive fresh samples.
+    const prevSoc = finiteOrNull(prevContext?.prevSoc);
+    const prevOdoKm = finiteOrNull(prevContext?.prevOdoKm);
+    const curOdoVal = odometerKm ?? finiteOrNull(sample.odometerKm);
+    if (prevSoc === null || soc === null || soc - prevSoc < 6.0) {
+      return null;
+    }
+    const odoGainKm =
+      prevOdoKm !== null && curOdoVal !== null ? Math.max(0, curOdoVal - prevOdoKm) : 0;
+    if (odoGainKm > 40) {
+      return null;
+    }
+    startedMs = Math.max(0, sample.vehicleMeasuredAtMs - 60_000);
+    endMs = sample.vehicleMeasuredAtMs;
+    socStart = prevSoc;
+    socEnd = soc;
+    deltaSoc = soc - prevSoc;
+    estimatedKwh = round((deltaSoc / 100) * capacity + odoGainKm * 0.2, 2);
+    maxPowerKw = null;
+    sessionOdoKm = curOdoVal;
+    latitude = finiteOrNull(sample.latitude);
+    longitude = finiteOrNull(sample.longitude);
+  }
 
   if (deltaSoc >= 1.5 || estimatedKwh >= 1.0) {
     const chargedDate = toIstanbulDate(endMs);
@@ -738,20 +778,20 @@ export async function trackChargingSessionSample(
       if (
         settings.homeLat !== null &&
         settings.homeLon !== null &&
-        active.latitude !== null &&
-        active.longitude !== null
+        latitude !== null &&
+        longitude !== null
       ) {
         const distM = haversineMeters(
-          active.latitude,
-          active.longitude,
+          latitude,
+          longitude,
           settings.homeLat,
           settings.homeLon
         );
         isHome = distM <= settings.homeRadiusM;
       } else if (
         settings.homeLat === null &&
-        active.maxPowerKw !== null &&
-        active.maxPowerKw <= 22.5
+        maxPowerKw !== null &&
+        maxPowerKw <= 22.5
       ) {
         isHome = true;
       }
@@ -759,12 +799,12 @@ export async function trackChargingSessionSample(
 
     let matchedInvoiceId: string | null = null;
     let estimatedCostTry: number | null = null;
-    const sessionId = makeSessionId(active.startedMeasuredAtMs);
+    const sessionId = makeSessionId(startedMs);
 
     if (isHome && estimatedKwh > 0) {
       const billedKwh = round(estimatedKwh * (1 + settings.homeAcLossPct / 100), 3);
       estimatedCostTry = round(billedKwh * settings.homeTariffTryPerKwh, 2);
-      const dedupKey = `home:${sourceKey}:${active.startedMeasuredAtMs}`;
+      const dedupKey = `home:${sourceKey}:${startedMs}`;
       await db
         .prepare(
           `INSERT OR IGNORE INTO charging_invoices (
@@ -782,8 +822,8 @@ export async function trackChargingSessionSample(
           billedKwh,
           estimatedCostTry,
           settings.homeTariffTryPerKwh,
-          `Otomatik Ev AC (${active.socStart ?? '?'}% -> ${socEnd ?? '?'}%, %${settings.homeAcLossPct} kayıp)`,
-          odometerKm ?? active.odometerKm,
+          `Otomatik Ev AC (${socStart ?? '?'}% -> ${socEnd ?? '?'}%, %${settings.homeAcLossPct} kayıp)`,
+          sessionOdoKm,
           nowMs,
           nowMs
         )
@@ -818,16 +858,16 @@ export async function trackChargingSessionSample(
       .bind(
         sessionId,
         sourceKey,
-        active.startedMeasuredAtMs,
+        startedMs,
         endMs,
         chargedDate,
-        odometerKm ?? active.odometerKm,
-        active.socStart,
+        sessionOdoKm,
+        socStart,
         socEnd,
         estimatedKwh,
-        active.maxPowerKw,
-        active.latitude,
-        active.longitude,
+        maxPowerKw,
+        latitude,
+        longitude,
         isHome ? 1 : 0,
         matchedInvoiceId,
         estimatedCostTry,
@@ -930,7 +970,7 @@ export async function getCostOverview(
       .all<{ vehicle_measured_at_ms: number; odometer_km: number }>(),
     db
       .prepare(
-        `SELECT ended_measured_at_ms, distance_km, actual_consumption_kwh_per_100km
+        `SELECT ended_measured_at_ms, distance_km, actual_consumption_kwh_per_100km, score_withheld_reason
          FROM trips
          ORDER BY ended_measured_at_ms ASC`
       )
@@ -938,6 +978,7 @@ export async function getCostOverview(
         ended_measured_at_ms: number;
         distance_km: number;
         actual_consumption_kwh_per_100km: number;
+        score_withheld_reason: string | null;
       }>(),
   ]);
 
@@ -1025,20 +1066,32 @@ export async function getCostOverview(
       : null;
 
   const effectiveTryPerKwh = blendedTryPerKwh ?? settings.fallbackTryPerKwh;
+
+  // Calibrate fallback kWh/100km from measured trips (>= 25 km), then all trips (>= 25 km),
+  // then clamped lifetime billed efficiency, then default.
+  let measuredDistSum = 0;
+  let measuredKwhSum = 0;
+  let allTripDistSum = 0;
+  let allTripKwhSum = 0;
+  for (const t of tripRes.results) {
+    if (t.distance_km > 0 && t.actual_consumption_kwh_per_100km > 0) {
+      const kwh = (t.distance_km * t.actual_consumption_kwh_per_100km) / 100;
+      allTripDistSum += t.distance_km;
+      allTripKwhSum += kwh;
+      if (t.score_withheld_reason === null || t.score_withheld_reason !== 'COARSE_ENERGY_RESOLUTION') {
+        measuredDistSum += t.distance_km;
+        measuredKwhSum += kwh;
+      }
+    }
+  }
   const estRateKwhPer100Km =
-    tripRes.results.length > 0
-      ? (() => {
-          let distSum = 0;
-          let kwhSum = 0;
-          for (const t of tripRes.results) {
-            if (t.distance_km > 0 && t.actual_consumption_kwh_per_100km > 0) {
-              distSum += t.distance_km;
-              kwhSum += (t.distance_km * t.actual_consumption_kwh_per_100km) / 100;
-            }
-          }
-          return distSum > 0 ? (kwhSum / distSum) * 100 : DEFAULT_CONSUMPTION_KWH_PER_100KM;
-        })()
-      : DEFAULT_CONSUMPTION_KWH_PER_100KM;
+    measuredDistSum >= 10
+      ? Math.max(13.5, Math.min(38.0, (measuredKwhSum / measuredDistSum) * 100))
+      : allTripDistSum >= 10
+        ? Math.max(13.5, Math.min(38.0, (allTripKwhSum / allTripDistSum) * 100))
+        : avgKwhPer100Km !== null && avgKwhPer100Km >= 14 && avgKwhPer100Km <= 35
+          ? avgKwhPer100Km
+          : DEFAULT_CONSUMPTION_KWH_PER_100KM;
 
   // Build daily rollups in Europe/Istanbul timezone
   const cutoffDate = toIstanbulDate(nowMs - (days - 1) * DAY_MS);
@@ -1100,75 +1153,193 @@ export async function getCostOverview(
     dayInvMap.set(inv.chargedDate, cur);
   }
 
-  // Reconstruct pre-first-anchor odometer progression and cutoff boundary interpolation so
-  // multi-month windows (e.g. 90 days) do not discard distance driven before the first anchor.
-  const odoDatesAsc = Array.from(dayOdoMap.keys()).sort();
-  const checkpoints: Array<{ date: string; odo: number }> = [];
+  // Normalize observed days monotonically so every day has non-decreasing min/max odometer.
+  const obsDatesAsc = Array.from(dayOdoMap.keys()).sort();
   let runningMaxOdo = 0;
-  for (const d of odoDatesAsc) {
-    const span = dayOdoMap.get(d)!;
-    runningMaxOdo = Math.max(runningMaxOdo, span.max);
-    checkpoints.push({ date: d, odo: runningMaxOdo });
+  for (const d of obsDatesAsc) {
+    const raw = dayOdoMap.get(d)!;
+    const clampedMin = Math.max(runningMaxOdo, raw.min);
+    const clampedMax = Math.max(clampedMin, raw.max);
+    runningMaxOdo = clampedMax;
+    dayOdoMap.set(d, { min: round(clampedMin, 2), max: round(clampedMax, 2) });
   }
 
-  let addedOriginDate: string | null = null;
-  let firstAnchorDate: string | null = null;
-  if (odoDatesAsc.length > 0 && earliestDatedInvoice !== null && earliestDatedInvoice < odoDatesAsc[0]) {
-    firstAnchorDate = odoDatesAsc[0];
+  // Reconstruct pre-first-anchor odometer progression so multi-month windows (e.g. 90 days)
+  // do not discard distance driven before the first anchor.
+  if (obsDatesAsc.length > 0 && earliestDatedInvoice !== null && earliestDatedInvoice < obsDatesAsc[0]) {
+    const firstAnchorDate = obsDatesAsc[0];
+    const lastObsDate = obsDatesAsc[obsDatesAsc.length - 1];
     const firstOdoVal = dayOdoMap.get(firstAnchorDate)!.min;
+    const lastOdoVal = dayOdoMap.get(lastObsDate)!.max;
     const originDate = addDaysStr(earliestDatedInvoice, -1);
     const preSpanDays = Math.max(1, daysBetweenDates(originDate, firstAnchorDate));
     let originOdo = 0;
     if (firstOdoVal / preSpanDays > 300) {
-      const lastCp = checkpoints[checkpoints.length - 1];
-      const postSpanDays = Math.max(1, daysBetweenDates(firstAnchorDate, lastCp.date));
-      const postGain = Math.max(0, lastCp.odo - firstOdoVal);
+      const postSpanDays = Math.max(1, daysBetweenDates(firstAnchorDate, lastObsDate));
+      const postGain = Math.max(0, lastOdoVal - firstOdoVal);
       const dailyRate = postSpanDays >= 3 && postGain > 0 ? postGain / postSpanDays : 50;
       originOdo = Math.max(0, round(firstOdoVal - dailyRate * preSpanDays, 2));
     }
-    checkpoints.unshift({ date: originDate, odo: originOdo });
     dayOdoMap.set(originDate, { min: originOdo, max: originOdo });
-    addedOriginDate = originDate;
+    obsDatesAsc.unshift(originDate);
   }
 
-  const interpolateOdoAtDate = (targetDate: string): number | null => {
-    if (checkpoints.length < 2) return null;
-    for (let i = 0; i < checkpoints.length - 1; i++) {
-      const a = checkpoints[i];
-      const b = checkpoints[i + 1];
-      if (targetDate >= a.date && targetDate <= b.date) {
-        const spanDays = Math.max(1, daysBetweenDates(a.date, b.date));
-        const offsetDays = daysBetweenDates(a.date, targetDate);
-        return round(a.odo + ((b.odo - a.odo) * offsetDays) / spanDays, 2);
+  // Build monotonic gap segments across every multi-day telemetry upload gap so missing days
+  // receive proportional distance instead of dumping multi-day gain onto the next upload day.
+  const gapSegments: Array<{ startDate: string; startOdo: number; endDate: string; endOdo: number }> = [];
+  for (let i = 0; i < obsDatesAsc.length - 1; i++) {
+    const dA = obsDatesAsc[i];
+    const dB = obsDatesAsc[i + 1];
+    if (daysBetweenDates(dA, dB) <= 1) continue;
+    const spanA = dayOdoMap.get(dA)!;
+    const spanB = dayOdoMap.get(dB)!;
+    if (spanB.max - spanB.min > 0.05) {
+      const gapEndDate = addDaysStr(dB, -1);
+      if (gapEndDate > dA) {
+        if (!dayOdoMap.has(gapEndDate)) {
+          dayOdoMap.set(gapEndDate, { min: spanB.min, max: spanB.min });
+        }
+        gapSegments.push({
+          startDate: dA,
+          startOdo: spanA.max,
+          endDate: gapEndDate,
+          endOdo: spanB.min,
+        });
+      }
+    } else {
+      gapSegments.push({
+        startDate: dA,
+        startOdo: spanA.max,
+        endDate: dB,
+        endOdo: spanB.max,
+      });
+    }
+  }
+
+  const interpolateGapOdo = (targetDate: string): number | null => {
+    for (const seg of gapSegments) {
+      if (targetDate > seg.startDate && targetDate < seg.endDate) {
+        const spanDays = Math.max(1, daysBetweenDates(seg.startDate, seg.endDate));
+        const offsetDays = daysBetweenDates(seg.startDate, targetDate);
+        return round(seg.startOdo + ((seg.endOdo - seg.startOdo) * offsetDays) / spanDays, 2);
       }
     }
     return null;
   };
 
-  if (addedOriginDate && firstAnchorDate) {
-    for (const d of [...dayInvMap.keys(), ...dayTripMap.keys()]) {
-      if (d > addedOriginDate && d < firstAnchorDate && !dayOdoMap.has(d)) {
-        const interp = interpolateOdoAtDate(d);
-        if (interp !== null) {
-          dayOdoMap.set(d, { min: interp, max: interp });
-        }
+  for (const d of [...dayInvMap.keys(), ...dayTripMap.keys()]) {
+    if (!dayOdoMap.has(d)) {
+      const interp = interpolateGapOdo(d);
+      if (interp !== null) {
+        dayOdoMap.set(d, { min: interp, max: interp });
       }
     }
   }
 
-  if (days < 3650 && checkpoints.length >= 2) {
+  if (days < 3650 && gapSegments.length > 0) {
     const boundaryPrevDate = addDaysStr(cutoffDate, -1);
-    if (
-      !dayOdoMap.has(boundaryPrevDate) &&
-      boundaryPrevDate > checkpoints[0].date &&
-      boundaryPrevDate < checkpoints[checkpoints.length - 1].date
-    ) {
-      const bOdo = interpolateOdoAtDate(boundaryPrevDate);
+    if (!dayOdoMap.has(boundaryPrevDate)) {
+      const bOdo = interpolateGapOdo(boundaryPrevDate);
       if (bOdo !== null) {
         dayOdoMap.set(boundaryPrevDate, { min: bOdo, max: bOdo });
       }
     }
   }
+
+  // Compute period-scoped invoice KPIs and provider breakdown
+  let periodTotalTry = 0;
+  let periodTotalTryExclIdle = 0;
+  let periodIdleFeesTry = 0;
+  let periodEnergyKwh = 0;
+  let periodGiftCardCount = 0;
+  let periodEnergyInvoiceCount = 0;
+  let periodIncludedInvoiceCount = 0;
+  let periodBlendedTryPerKwh: number | null = null;
+  let periodProviders: ProviderCostSummary[];
+
+  const providers: ProviderCostSummary[] = Array.from(providerMap.entries())
+    .map(([provider, stats]) => ({
+      provider,
+      count: stats.count,
+      totalKwh: round(stats.totalKwh, 2),
+      totalTry: round(stats.totalTry, 2),
+      avgTryPerKwh: stats.totalKwh > 0 ? round(stats.totalTry / stats.totalKwh, 2) : null,
+    }))
+    .sort((a, b) => b.totalTry - a.totalTry);
+
+  if (days >= 3650) {
+    periodTotalTry = round(includedTotalTry, 2);
+    periodTotalTryExclIdle = round(totalTryExclIdle, 2);
+    periodIdleFeesTry = round(idleFeesTry, 2);
+    periodEnergyKwh = round(includedEnergyKwh, 2);
+    periodGiftCardCount = settings.includeGiftCards ? giftCardCount : 0;
+    periodEnergyInvoiceCount = invoiceCount + periodGiftCardCount;
+    periodIncludedInvoiceCount =
+      invoiceCount +
+      (settings.includeGiftCards ? giftCardCount : 0) +
+      (settings.includeIdleFees ? allInvoices.filter((i) => i.entryType === 'isgaliye').length : 0);
+    periodBlendedTryPerKwh = blendedTryPerKwh;
+    periodProviders = providers;
+  } else {
+    const pProviderMap = new Map<string, { count: number; totalKwh: number; totalTry: number }>();
+    let pEnergyTry = 0;
+    let pEnergyKwh = 0;
+    let pIdleTry = 0;
+    let pIncludedTry = 0;
+    for (const inv of allInvoices) {
+      if (!inv.chargedDate || inv.chargedDate < cutoffDate) continue;
+      if (inv.entryType === 'isgaliye') {
+        pIdleTry += inv.totalTry;
+        if (settings.includeIdleFees) {
+          pIncludedTry += inv.totalTry;
+          periodIncludedInvoiceCount++;
+        }
+        continue;
+      }
+      if (inv.entryType === 'hediye_karti') {
+        if (settings.includeGiftCards) {
+          periodGiftCardCount++;
+          periodEnergyInvoiceCount++;
+          periodIncludedInvoiceCount++;
+          pEnergyTry += inv.totalTry;
+          pEnergyKwh += inv.kwh;
+          pIncludedTry += inv.totalTry;
+          const p = pProviderMap.get(inv.provider) ?? { count: 0, totalKwh: 0, totalTry: 0 };
+          p.count++;
+          p.totalKwh += inv.kwh;
+          p.totalTry += inv.totalTry;
+          pProviderMap.set(inv.provider, p);
+        }
+        continue;
+      }
+      periodEnergyInvoiceCount++;
+      periodIncludedInvoiceCount++;
+      pEnergyTry += inv.totalTry;
+      pEnergyKwh += inv.kwh;
+      pIncludedTry += inv.totalTry;
+      const p = pProviderMap.get(inv.provider) ?? { count: 0, totalKwh: 0, totalTry: 0 };
+      p.count++;
+      p.totalKwh += inv.kwh;
+      p.totalTry += inv.totalTry;
+      pProviderMap.set(inv.provider, p);
+    }
+    periodTotalTry = round(pIncludedTry, 2);
+    periodTotalTryExclIdle = round(pEnergyTry, 2);
+    periodIdleFeesTry = round(pIdleTry, 2);
+    periodEnergyKwh = round(pEnergyKwh, 2);
+    periodBlendedTryPerKwh = pEnergyKwh > 0 ? round(pEnergyTry / pEnergyKwh, 2) : null;
+    periodProviders = Array.from(pProviderMap.entries())
+      .map(([provider, stats]) => ({
+        provider,
+        count: stats.count,
+        totalKwh: round(stats.totalKwh, 2),
+        totalTry: round(stats.totalTry, 2),
+        avgTryPerKwh: stats.totalKwh > 0 ? round(stats.totalTry / stats.totalKwh, 2) : null,
+      }))
+      .sort((a, b) => b.totalTry - a.totalTry);
+  }
+
+  const periodEffectiveTryPerKwh = round(periodBlendedTryPerKwh ?? effectiveTryPerKwh, 2);
 
   const allDatesSet = new Set<string>([
     ...dayOdoMap.keys(),
@@ -1189,7 +1360,8 @@ export async function getCostOverview(
     let distKm = 0;
     if (odoSpan && startOdo !== null && odoSpan.max >= startOdo) {
       distKm = round(odoSpan.max - startOdo, 2);
-    } else if (tripInfo && tripInfo.distKm > 0) {
+    }
+    if (distKm <= 0 && tripInfo && tripInfo.distKm > 0) {
       distKm = round(tripInfo.distKm, 2);
     }
     if (odoSpan) {
@@ -1197,16 +1369,22 @@ export async function getCostOverview(
     }
 
     let consumedKwh = 0;
-    let kwhSource: 'trips' | 'estimated' | 'none' = 'none';
+    let kwhSource: 'trips' | 'blended' | 'estimated' | 'none' = 'none';
     if (tripInfo && tripInfo.kwh > 0) {
-      consumedKwh = round(tripInfo.kwh, 2);
-      kwhSource = 'trips';
+      if (distKm > tripInfo.distKm + 0.5) {
+        const missingKm = distKm - tripInfo.distKm;
+        consumedKwh = round(tripInfo.kwh + (missingKm * estRateKwhPer100Km) / 100, 2);
+        kwhSource = 'blended';
+      } else {
+        consumedKwh = round(tripInfo.kwh, 2);
+        kwhSource = 'trips';
+      }
     } else if (distKm > 0) {
       consumedKwh = round((distKm * estRateKwhPer100Km) / 100, 2);
       kwhSource = 'estimated';
     }
 
-    const estimatedCostTry = round(consumedKwh * effectiveTryPerKwh, 2);
+    const estimatedCostTry = round(consumedKwh * periodEffectiveTryPerKwh, 2);
     const estimatedCostPerKmTry =
       distKm > 0 && estimatedCostTry > 0 ? round(estimatedCostTry / distKm, 2) : null;
 
@@ -1233,27 +1411,37 @@ export async function getCostOverview(
   let periodDistKm = 0;
   let periodKwh = 0;
   let periodEstTry = 0;
-  let periodInvTry = 0;
-  let periodInvKwh = 0;
-  let periodInvCount = 0;
+  let trackedTripDistanceKm = 0;
   for (const d of daily) {
     periodDistKm += d.distanceKm;
     periodKwh += d.consumedKwh;
     periodEstTry += d.estimatedCostTry;
-    periodInvTry += d.invoicedTry;
-    periodInvKwh += d.invoicedKwh;
-    periodInvCount += d.invoiceCount;
+    trackedTripDistanceKm += Math.min(d.distanceKm, dayTripMap.get(d.date)?.distKm ?? 0);
   }
+  const untrackedDistanceKm = round(Math.max(0, periodDistKm - trackedTripDistanceKm), 2);
 
-  const providers: ProviderCostSummary[] = Array.from(providerMap.entries())
-    .map(([provider, stats]) => ({
-      provider,
-      count: stats.count,
-      totalKwh: round(stats.totalKwh, 2),
-      totalTry: round(stats.totalTry, 2),
-      avgTryPerKwh: stats.totalKwh > 0 ? round(stats.totalTry / stats.totalKwh, 2) : null,
-    }))
-    .sort((a, b) => b.totalTry - a.totalTry);
+  let unmatchedChargingKwh = 0;
+  for (const s of sessions) {
+    if (s.isHome || s.matchedInvoiceId !== null) continue;
+    if (days >= 3650 || s.chargedDate >= cutoffDate) {
+      unmatchedChargingKwh += Math.max(0, s.estimatedKwh);
+    }
+  }
+  unmatchedChargingKwh = round(unmatchedChargingKwh, 2);
+  const unmatchedChargingEstTry = round(unmatchedChargingKwh * periodEffectiveTryPerKwh, 2);
+
+  const periodCostPerKmTry =
+    periodDistKm > 0 && periodTotalTry > 0 ? round(periodTotalTry / periodDistKm, 2) : null;
+  const periodAvgKwhPer100Km =
+    days >= 3650
+      ? avgKwhPer100Km
+      : periodDistKm > 0
+        ? periodEnergyKwh > 0
+          ? round((periodEnergyKwh / periodDistKm) * 100, 2)
+          : periodKwh > 0
+            ? round((periodKwh / periodDistKm) * 100, 2)
+            : null
+        : null;
 
   return {
     settings,
@@ -1281,10 +1469,23 @@ export async function getCostOverview(
       estimatedCostTry: round(periodEstTry, 2),
       estimatedCostPerKmTry:
         periodDistKm > 0 && periodEstTry > 0 ? round(periodEstTry / periodDistKm, 2) : null,
-      invoicedTry: round(periodInvTry, 2),
-      invoicedKwh: round(periodInvKwh, 2),
-      invoiceCount: periodInvCount,
-      effectiveTryPerKwh: round(effectiveTryPerKwh, 2),
+      invoicedTry: periodTotalTry,
+      invoicedKwh: periodEnergyKwh,
+      invoiceCount: periodIncludedInvoiceCount,
+      effectiveTryPerKwh: periodEffectiveTryPerKwh,
+      totalTry: periodTotalTry,
+      totalTryExclIdle: periodTotalTryExclIdle,
+      idleFeesTry: periodIdleFeesTry,
+      giftCardCount: periodGiftCardCount,
+      energyInvoiceCount: periodEnergyInvoiceCount,
+      blendedTryPerKwh: periodBlendedTryPerKwh,
+      costPerKmTry: periodCostPerKmTry,
+      avgKwhPer100Km: periodAvgKwhPer100Km,
+      trackedTripDistanceKm: round(trackedTripDistanceKm, 2),
+      untrackedDistanceKm,
+      unmatchedChargingKwh,
+      unmatchedChargingEstTry,
+      providers: periodProviders,
     },
     daily,
     providers,

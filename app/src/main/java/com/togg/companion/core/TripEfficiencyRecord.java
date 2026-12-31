@@ -141,6 +141,22 @@ public final class TripEfficiencyRecord {
         return "%" + clamped;
     }
 
+    public static double[] parseOdoSegmentBoundsKm(String idOrSourceId) {
+        if (idOrSourceId == null || !idOrSourceId.startsWith("odo-seg-")) return null;
+        String[] parts = idOrSourceId.split("-");
+        if (parts.length != 4) return null;
+        try {
+            double start100 = Double.parseDouble(parts[2]);
+            double end100 = Double.parseDouble(parts[3]);
+            if (!Double.isFinite(start100) || !Double.isFinite(end100) || start100 < 0 || end100 < start100) {
+                return null;
+            }
+            return new double[]{start100 / 100.0, end100 / 100.0};
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
     public String getScoringMethodLabelTr() {
         if ("NORMAL_CDF".equals(scoringMethod)) return "Normal Dağılım (Çan Eğrisi · CDF)";
         if ("EMPIRICAL_PERCENTILE".equals(scoringMethod)) return "Gözlenen Ampirik Yüzdelik";

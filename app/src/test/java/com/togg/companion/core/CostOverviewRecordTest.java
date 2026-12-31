@@ -50,4 +50,28 @@ public class CostOverviewRecordTest {
         assertEquals(7, res.anchorsUpserted);
         assertEquals(2, res.matchedSessions);
     }
+
+    @Test public void parsesPeriodScopedKpisAndProviders() throws Exception {
+        String json = "{"
+                + "\"currentOdometerKm\":7155,"
+                + "\"odometerSource\":\"live_cloud\","
+                + "\"period\":{\"days\":7,\"distanceKm\":480,\"consumedKwh\":110,\"estimatedCostTry\":990,"
+                + "\"estimatedCostPerKmTry\":2.06,\"invoicedTry\":1071.5,\"invoicedKwh\":124.78,\"invoiceCount\":3,"
+                + "\"effectiveTryPerKwh\":8.59,\"totalTry\":1071.5,\"idleFeesTry\":0,\"energyInvoiceCount\":3,"
+                + "\"blendedTryPerKwh\":8.59,\"costPerKmTry\":2.23,\"avgKwhPer100Km\":25.99,"
+                + "\"untrackedDistanceKm\":95.4,\"unmatchedChargingKwh\":18.4,"
+                + "\"providers\":[{\"provider\":\"B-Force\",\"count\":1,\"totalKwh\":59.49,\"totalTry\":522.94,\"avgTryPerKwh\":8.79}]}"
+                + "}";
+        CostOverviewRecord record = CostOverviewRecord.parseOverview(json);
+        assertEquals(7, record.period.days);
+        assertEquals(1071.5, record.period.totalTry, 0.01);
+        assertEquals(3, record.period.energyInvoiceCount);
+        assertEquals(8.59, record.period.blendedTryPerKwh, 0.01);
+        assertEquals(2.23, record.period.costPerKmTry, 0.01);
+        assertEquals(25.99, record.period.avgKwhPer100Km, 0.01);
+        assertEquals(95.4, record.period.untrackedDistanceKm, 0.01);
+        assertEquals(18.4, record.period.unmatchedChargingKwh, 0.01);
+        assertEquals(1, record.period.providers.size());
+        assertEquals("B-Force", record.period.providers.get(0).provider);
+    }
 }

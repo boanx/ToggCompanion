@@ -96,10 +96,32 @@ public final class CostOverviewRecord {
         public final double invoicedKwh;
         public final int invoiceCount;
         public final double effectiveTryPerKwh;
+        public final double totalTry;
+        public final double idleFeesTry;
+        public final int energyInvoiceCount;
+        public final Double blendedTryPerKwh;
+        public final Double costPerKmTry;
+        public final Double avgKwhPer100Km;
+        public final double untrackedDistanceKm;
+        public final double unmatchedChargingKwh;
+        public final List<ProviderSummary> providers;
 
         public PeriodSummary(int days, double distanceKm, double consumedKwh, double estimatedCostTry,
                              Double estimatedCostPerKmTry, double invoicedTry, double invoicedKwh,
                              int invoiceCount, double effectiveTryPerKwh) {
+            this(days, distanceKm, consumedKwh, estimatedCostTry, estimatedCostPerKmTry,
+                    invoicedTry, invoicedKwh, invoiceCount, effectiveTryPerKwh,
+                    invoicedTry, 0.0, invoiceCount, null, null, null,
+                    0.0, 0.0, Collections.emptyList());
+        }
+
+        public PeriodSummary(int days, double distanceKm, double consumedKwh, double estimatedCostTry,
+                             Double estimatedCostPerKmTry, double invoicedTry, double invoicedKwh,
+                             int invoiceCount, double effectiveTryPerKwh,
+                             double totalTry, double idleFeesTry, int energyInvoiceCount,
+                             Double blendedTryPerKwh, Double costPerKmTry, Double avgKwhPer100Km,
+                             double untrackedDistanceKm, double unmatchedChargingKwh,
+                             List<ProviderSummary> providers) {
             this.days = days;
             this.distanceKm = distanceKm;
             this.consumedKwh = consumedKwh;
@@ -109,6 +131,17 @@ public final class CostOverviewRecord {
             this.invoicedKwh = invoicedKwh;
             this.invoiceCount = invoiceCount;
             this.effectiveTryPerKwh = effectiveTryPerKwh;
+            this.totalTry = totalTry;
+            this.idleFeesTry = idleFeesTry;
+            this.energyInvoiceCount = energyInvoiceCount;
+            this.blendedTryPerKwh = blendedTryPerKwh;
+            this.costPerKmTry = costPerKmTry;
+            this.avgKwhPer100Km = avgKwhPer100Km;
+            this.untrackedDistanceKm = untrackedDistanceKm;
+            this.unmatchedChargingKwh = unmatchedChargingKwh;
+            this.providers = providers != null
+                    ? Collections.unmodifiableList(new ArrayList<>(providers))
+                    : Collections.emptyList();
         }
     }
 
@@ -261,19 +294,34 @@ public final class CostOverviewRecord {
                 );
 
         JSONObject perObj = root.optJSONObject("period");
-        PeriodSummary period = perObj == null
-                ? new PeriodSummary(30, 0, 0, 0, null, 0, 0, 0, 9.5)
-                : new PeriodSummary(
-                        perObj.optInt("days", 30),
-                        perObj.optDouble("distanceKm", 0),
-                        perObj.optDouble("consumedKwh", 0),
-                        perObj.optDouble("estimatedCostTry", 0),
-                        optNullableDouble(perObj, "estimatedCostPerKmTry"),
-                        perObj.optDouble("invoicedTry", 0),
-                        perObj.optDouble("invoicedKwh", 0),
-                        perObj.optInt("invoiceCount", 0),
-                        perObj.optDouble("effectiveTryPerKwh", 9.5)
-                );
+        PeriodSummary period;
+        if (perObj == null) {
+            period = new PeriodSummary(30, 0, 0, 0, null, 0, 0, 0, 9.5);
+        } else {
+            double invoicedTry = perObj.optDouble("invoicedTry", 0);
+            int invoiceCount = perObj.optInt("invoiceCount", 0);
+            List<ProviderSummary> periodProviders = parseProviderList(perObj.optJSONArray("providers"));
+            period = new PeriodSummary(
+                    perObj.optInt("days", 30),
+                    perObj.optDouble("distanceKm", 0),
+                    perObj.optDouble("consumedKwh", 0),
+                    perObj.optDouble("estimatedCostTry", 0),
+                    optNullableDouble(perObj, "estimatedCostPerKmTry"),
+                    invoicedTry,
+                    perObj.optDouble("invoicedKwh", 0),
+                    invoiceCount,
+                    perObj.optDouble("effectiveTryPerKwh", 9.5),
+                    perObj.has("totalTry") ? perObj.optDouble("totalTry", invoicedTry) : invoicedTry,
+                    perObj.optDouble("idleFeesTry", 0.0),
+                    perObj.has("energyInvoiceCount") ? perObj.optInt("energyInvoiceCount", invoiceCount) : invoiceCount,
+                    optNullableDouble(perObj, "blendedTryPerKwh"),
+                    optNullableDouble(perObj, "costPerKmTry"),
+                    optNullableDouble(perObj, "avgKwhPer100Km"),
+                    perObj.optDouble("untrackedDistanceKm", 0.0),
+                    perObj.optDouble("unmatchedChargingKwh", 0.0),
+                    periodProviders
+            );
+        }
 
         List<DailyEntry> daily = new ArrayList<>();
         JSONArray dailyArr = root.optJSONArray("daily");
@@ -295,21 +343,7 @@ public final class CostOverviewRecord {
             }
         }
 
-        List<ProviderSummary> providers = new ArrayList<>();
-        JSONArray provArr = root.optJSONArray("providers");
-        if (provArr != null) {
-            for (int i = 0; i < provArr.length(); i++) {
-                JSONObject p = provArr.optJSONObject(i);
-                if (p == null) continue;
-                providers.add(new ProviderSummary(
-                        p.optString("provider", ""),
-                        p.optInt("count", 0),
-                        p.optDouble("totalKwh", 0),
-                        p.optDouble("totalTry", 0),
-                        optNullableDouble(p, "avgTryPerKwh")
-                ));
-            }
-        }
+        List<ProviderSummary> providers = parseProviderList(root.optJSONArray("providers"));
 
         List<InvoiceEntry> invoices = new ArrayList<>();
         JSONArray invArr = root.optJSONArray("invoices");
@@ -376,6 +410,24 @@ public final class CostOverviewRecord {
                 r.optInt("anchorsUpserted", 0),
                 r.optInt("matchedSessions", 0)
         );
+    }
+
+    private static List<ProviderSummary> parseProviderList(JSONArray provArr) {
+        List<ProviderSummary> providers = new ArrayList<>();
+        if (provArr != null) {
+            for (int i = 0; i < provArr.length(); i++) {
+                JSONObject p = provArr.optJSONObject(i);
+                if (p == null) continue;
+                providers.add(new ProviderSummary(
+                        p.optString("provider", ""),
+                        p.optInt("count", 0),
+                        p.optDouble("totalKwh", 0),
+                        p.optDouble("totalTry", 0),
+                        optNullableDouble(p, "avgTryPerKwh")
+                ));
+            }
+        }
+        return providers;
     }
 
     private static Double optNullableDouble(JSONObject obj, String key) {

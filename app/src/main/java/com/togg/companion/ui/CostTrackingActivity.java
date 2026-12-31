@@ -275,19 +275,51 @@ public final class CostTrackingActivity extends Activity {
 
         contentContainer.removeAllViews();
 
-        // 2x2 KPI Grid
-        CostOverviewRecord.LifetimeSummary life = data.lifetime;
+        // 2x2 KPI Grid (all bound to the selected timespan period)
         CostOverviewRecord.PeriodSummary period = data.period;
+        boolean hasPeriodInvoices = period.totalTry > 0 || selectedDays >= 3650;
+        String totalValue = hasPeriodInvoices
+                ? fmtTry(period.totalTry)
+                : (period.estimatedCostTry > 0 ? "~" + fmtTry(period.estimatedCostTry) : fmtTry(0));
+        String totalSub = hasPeriodInvoices
+                ? String.format(TR, "%d fatura · %.1f kWh%s",
+                        period.energyInvoiceCount,
+                        period.invoicedKwh,
+                        period.unmatchedChargingKwh >= 1.0
+                                ? String.format(TR, " (+%.0f bekleyen)", period.unmatchedChargingKwh)
+                                : "")
+                : "Dönemde fatura yok (tahmini)";
+
+        String perKmVal = period.costPerKmTry != null
+                ? String.format(TR, "%.2f TL/km", period.costPerKmTry)
+                : (period.estimatedCostPerKmTry != null
+                        ? String.format(TR, "~%.2f TL/km", period.estimatedCostPerKmTry)
+                        : "—");
+        String perKmSub = period.costPerKmTry != null
+                ? (period.avgKwhPer100Km != null
+                        ? String.format(TR, "Ort. %.1f kWh/100km", period.avgKwhPer100Km)
+                        : "Sayaç bekleniyor")
+                : (period.avgKwhPer100Km != null
+                        ? String.format(TR, "Tahmini · %.1f kWh/100km", period.avgKwhPer100Km)
+                        : "Tahmini tüketim");
+
+        double unitPrice = period.blendedTryPerKwh != null ? period.blendedTryPerKwh : period.effectiveTryPerKwh;
+        String unitSub = period.blendedTryPerKwh == null
+                ? "Genel ort. (fatura yok)"
+                : (period.idleFeesTry > 0 ? "İşgaliye: " + fmtTry(period.idleFeesTry) : "İşgaliye yok");
+
+        String periodTitle = selectedDays >= 3650 ? "Dönem (Tümü)" : "Son " + selectedDays + " Gün";
+        String periodSub = String.format(TR, "%.0f km · %.1f kWh%s",
+                period.distanceKm,
+                period.consumedKwh,
+                period.untrackedDistanceKm >= 2.0
+                        ? String.format(TR, " · +%.0f sayaçtan", period.untrackedDistanceKm)
+                        : "");
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(makeKpiTile("Toplam Maliyet", fmtTry(life.totalTry),
-                String.format(TR, "%d fatura · %.1f kWh", life.invoiceCount, life.totalKwh)),
-                kpiLp(true));
-        row1.addView(makeKpiTile("Gerçek TL / km",
-                life.costPerKmTry != null ? String.format(TR, "%.2f TL/km", life.costPerKmTry) : "—",
-                life.avgKwhPer100Km != null ? String.format(TR, "Ort. %.1f kWh/100km", life.avgKwhPer100Km) : "Sayaç bekleniyor"),
-                kpiLp(false));
+        row1.addView(makeKpiTile("Toplam Maliyet", totalValue, totalSub), kpiLp(true));
+        row1.addView(makeKpiTile("Gerçek TL / km", perKmVal, perKmSub), kpiLp(false));
         contentContainer.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
@@ -297,21 +329,17 @@ public final class CostTrackingActivity extends Activity {
         r2Lp.topMargin = dp(8);
         r2Lp.bottomMargin = dp(12);
         row2.setLayoutParams(r2Lp);
-        double unitPrice = life.blendedTryPerKwh != null ? life.blendedTryPerKwh : period.effectiveTryPerKwh;
-        row2.addView(makeKpiTile("Ort. Birim Fiyat", String.format(TR, "%.2f TL/kWh", unitPrice),
-                life.idleFeesTry > 0 ? "İşgaliye: " + fmtTry(life.idleFeesTry) : "İşgaliye yok"),
-                kpiLp(true));
-        String periodTitle = selectedDays >= 3650 ? "Dönem (Tümü)" : "Son " + selectedDays + " Gün";
-        row2.addView(makeKpiTile(periodTitle, fmtTry(period.estimatedCostTry),
-                String.format(TR, "%.0f km · %.1f kWh", period.distanceKm, period.consumedKwh)),
-                kpiLp(false));
+        row2.addView(makeKpiTile("Ort. Birim Fiyat", String.format(TR, "%.2f TL/kWh", unitPrice), unitSub), kpiLp(true));
+        row2.addView(makeKpiTile(periodTitle, fmtTry(period.estimatedCostTry), periodSub), kpiLp(false));
         contentContainer.addView(row2);
 
-        // Providers Card
-        if (!data.providers.isEmpty()) {
+        // Providers Card (period-scoped)
+        List<CostOverviewRecord.ProviderSummary> providers =
+                !period.providers.isEmpty() || selectedDays < 3650 ? period.providers : data.providers;
+        if (!providers.isEmpty()) {
             LinearLayout provCard = makeCard();
             provCard.addView(makeText("Sağlayıcı Karşılaştırması", R.color.accent_togg, 13.5f, true));
-            for (CostOverviewRecord.ProviderSummary p : data.providers) {
+            for (CostOverviewRecord.ProviderSummary p : providers) {
                 LinearLayout line = new LinearLayout(this);
                 line.setOrientation(LinearLayout.HORIZONTAL);
                 line.setPadding(0, dp(7), 0, dp(4));
@@ -343,8 +371,12 @@ public final class CostTrackingActivity extends Activity {
                 String left = d.date + (d.distanceKm > 0 ? String.format(TR, "  ·  %.1f km", d.distanceKm) : "");
                 row.addView(makeText(left, R.color.text_primary, 12.5f, true),
                         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                boolean isEstOrBlended = "estimated".equals(d.kwhSource) || "blended".equals(d.kwhSource);
                 StringBuilder right = new StringBuilder();
-                if (d.estimatedCostTry > 0) right.append(fmtTry(d.estimatedCostTry));
+                if (d.estimatedCostTry > 0) {
+                    if (isEstOrBlended) right.append("~");
+                    right.append(fmtTry(d.estimatedCostTry));
+                }
                 if (d.invoicedTry > 0) {
                     if (right.length() > 0) right.append(" | ");
                     right.append("Fatura ").append(fmtTry(d.invoicedTry));

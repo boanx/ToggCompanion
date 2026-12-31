@@ -159,6 +159,84 @@ public class SmartAccessSessionTest {
         assertEquals(0, fixture.events.errors.size());
     }
 
+    @Test public void replaysLiveT10fNonZeroJuuPackCompleteOnSignedChallengeAndCommand() throws Exception {
+        // Exact replay of 2026-12-30 08:07:37 T10F trace where SAM replied PACK_COMPLETE(length=74, next=1)
+        Fixture fixture = new Fixture(false);
+        fixture.session.setPacketCapacity(244);
+
+        fixture.request(0x10, 0, 0, 1);
+        assertEquals(244, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+        fixture.request(0x10, 1, 236, 2);
+        assertEquals(19, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+        fixture.request(0x10, 2, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 0, 0, 1);
+        fixture.events.clearFrames();
+
+        fixture.data(0x21, fixture.samPublicKey);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 65, 0);
+        assertEquals(1, fixture.events.keyPins);
+        fixture.events.clearFrames();
+
+        byte[] samNonce = new byte[10]; Arrays.fill(samNonce, (byte) 0x31);
+        fixture.data(0x27, samNonce);
+        assertRequest(fixture.events.onlyFrame(), 0x10, 2, 10, 0);
+        fixture.events.clearFrames();
+
+        fixture.request(0x11, 0, 0, 1);
+        assertEquals(82, fixture.events.onlyFrame().length);
+        fixture.events.clearFrames();
+
+        // Crossed duplicate 0x11 FIRST_PACK_WAITING while 0x22 is in flight
+        fixture.request(0x11, 0, 0, 1);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        // Live T10F firmware ACK: PACK_COMPLETE with rawIuu=74 and rawJuu=1
+        fixture.request(0x11, 2, 74, 1);
+        assertEquals(2, fixture.events.frames.size());
+        SmartAccessProtocol.DataFrame ownNonceFrame = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0));
+        assertEquals(0x27, ownNonceFrame.commandId);
+        fixture.ownNonce = ownNonceFrame.payload();
+        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 0);
+        fixture.events.clearFrames();
+
+        // Benign PACK_COMPLETE(10, 1) for 0x27 ownNonce and late crossed 0x11(0, 1) must be ignored cleanly
+        fixture.request(0x11, 2, 10, 1);
+        fixture.request(0x11, 0, 0, 1);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        fixture.finishCarProof();
+        fixture.status(101, 1, false, 3);
+        assertTrue(fixture.session.isReady());
+        fixture.events.clearFrames();
+
+        // Command ACK with rawIuu=82 and rawJuu=1 plus duplicate PACK_COMPLETE(82, 1)
+        fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 0);
+        fixture.events.clearFrames();
+        byte[] cmdNonce = new byte[10]; Arrays.fill(cmdNonce, (byte) 0x55);
+        fixture.data(0x27, cmdNonce);
+        assertEquals(2, fixture.events.frames.size());
+        assertRequest(fixture.events.frames.get(0), 0x12, 2, 10, 0);
+        assertEquals(90, fixture.events.frames.get(1).length);
+        fixture.events.clearFrames();
+
+        fixture.request(0x12, 2, 82, 1);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 0);
+        fixture.events.clearFrames();
+
+        fixture.request(0x12, 2, 82, 1);
+        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        fixture.status(102, 2, false, 3);
+        assertEquals(Arrays.asList(true), fixture.events.results);
+        assertEquals(0, fixture.events.errors.size());
+    }
+
     @Test public void replaysLiveT10fAttempt4CrossedConnectCertificateFirstPackWaiting() throws Exception {
         Fixture fixture = new Fixture(true);
         fixture.session.setPacketCapacity(244);

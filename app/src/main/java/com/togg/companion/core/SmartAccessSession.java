@@ -150,6 +150,7 @@ public final class SmartAccessSession {
                     sendData(SmartAccessProtocol.USER_CERTIFICATE_MSG, certificate.getRawCertificate(), frame.commandId);
                     break;
                 case SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE:
+                    if (phoneProofAccepted && !carProofAccepted && ownNonce != null && command == null) return;
                     if (ready || phoneProofAccepted || carProofAccepted || command != null
                             || !certificateAccepted || samNonce == null || carKey.length == 0
                             || (outgoing != null && outgoingRequest != SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE))
@@ -180,10 +181,17 @@ public final class SmartAccessSession {
             if (phoneProofAccepted && !carProofAccepted && ownNonce != null
                     && (frame.commandId == SmartAccessProtocol.REQUEST_SIGNED_CHALLENGE
                         || frame.commandId == SmartAccessProtocol.REQUEST_USER_CERTIFICATE)
-                    && frame.rawJuu == 0
+                    && (frame.rawJuu == 0 || frame.rawJuu == 1)
                     && (frame.rawIuu == 0
                         || frame.rawIuu == SmartAccessProtocol.CHALLENGE_LENGTH
                         || frame.rawIuu == SmartAccessProtocol.CHALLENGE_LENGTH + SmartAccessProtocol.SIGNATURE_LENGTH)) {
+                return;
+            }
+            if (command != null && commandAcknowledged
+                    && frame.commandId == SmartAccessProtocol.REQUEST_APP_USER_CMD
+                    && (frame.rawJuu == 0 || frame.rawJuu == 1)
+                    && (frame.rawIuu == 0
+                        || frame.rawIuu == 18 + SmartAccessProtocol.SIGNATURE_LENGTH)) {
                 return;
             }
             throw new IllegalArgumentException("Gönderilmiş mesajı olmayan araç tam mesaj onayı.");
@@ -192,10 +200,11 @@ public final class SmartAccessSession {
             throw new IllegalArgumentException("Gönderilmiş mesajı olmayan araç tam mesaj onayı.");
         int total = 0;
         for (byte[] packet : outgoing) total += packet.length - 8;
-        // Observed SAM firmware PACK_COMPLETE ACKs report rawIuu == 0; accept 0 or exact total
-        // only when every block of the active outgoing message has already been sent.
+        // Observed SAM firmware PACK_COMPLETE ACKs report rawIuu == 0 or exact total, and
+        // single-block transfers may leave rawJuu == outgoing.size() (1) instead of zeroing it.
         if ((frame.rawIuu != total && frame.rawIuu != 0)
-                || frame.rawJuu != 0 || outgoingBlock != outgoing.size())
+                || (frame.rawJuu != 0 && frame.rawJuu != outgoing.size())
+                || outgoingBlock != outgoing.size())
             throw new IllegalArgumentException("Araç tam mesaj onayı eşleşmiyor.");
         outgoing = null;
         if (frame.commandId == SmartAccessProtocol.REQUEST_USER_CERTIFICATE) {

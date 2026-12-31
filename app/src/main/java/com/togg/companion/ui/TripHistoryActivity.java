@@ -171,7 +171,7 @@ public final class TripHistoryActivity extends Activity {
 
         btnRefresh = styledOutlineButton("Yenile", R.color.text_primary);
         btnRefresh.setTextSize(11f);
-        btnRefresh.setOnClickListener(v -> refreshTrips());
+        btnRefresh.setOnClickListener(v -> refreshTrips(true));
         statusRow.addView(btnRefresh, new LinearLayout.LayoutParams(dp(66), dp(34)));
 
         outer.addView(statusRow);
@@ -375,6 +375,10 @@ public final class TripHistoryActivity extends Activity {
     }
 
     private void refreshTrips() {
+        refreshTrips(false);
+    }
+
+    private void refreshTrips(boolean forceRefresh) {
         if (loading || provisioning) return;
         if (!storage.hasTripBackendConfig()) {
             renderInlineSetupCard(null);
@@ -384,7 +388,7 @@ public final class TripHistoryActivity extends Activity {
         btnRefresh.setEnabled(false);
         tvBackendStatus.setText("Yükleniyor...");
 
-        client.fetchTrips(60, new TripBackendApiClient.TripListCallback() {
+        client.fetchTrips(60, forceRefresh, new TripBackendApiClient.TripListCallback() {
             @Override
             public void onSuccess(TripEfficiencyRecord.TripListPayload payload) {
                 runOnUiThread(() -> {
@@ -461,9 +465,47 @@ public final class TripHistoryActivity extends Activity {
             return;
         }
 
+        if (status != null && status.latestVehicle != null
+                && "PARKED".equals(status.latestVehicle.drivingState)
+                && Double.isFinite(status.latestVehicle.odometerKm)) {
+            double[] firstBounds = TripEfficiencyRecord.parseOdoSegmentBoundsKm(trips.get(0).id);
+            if (firstBounds != null) {
+                double topGap = status.latestVehicle.odometerKm - firstBounds[1];
+                if (topGap >= 1.0) {
+                    listContainer.addView(buildOdoGapNotice(topGap));
+                }
+            }
+        }
+
+        Double prevStartKm = null;
         for (TripEfficiencyRecord t : trips) {
+            double[] bounds = TripEfficiencyRecord.parseOdoSegmentBoundsKm(t.id);
+            if (bounds != null && prevStartKm != null) {
+                double midGap = prevStartKm - bounds[1];
+                if (midGap >= 1.0) {
+                    listContainer.addView(buildOdoGapNotice(midGap));
+                }
+            }
+            if (bounds != null) {
+                prevStartKm = bounds[0];
+            }
             listContainer.addView(buildTripCard(t));
         }
+    }
+
+    private View buildOdoGapNotice(double gapKm) {
+        TextView tv = new TextView(this);
+        tv.setText(String.format(TR, "Telemetri kesintisi · +%.1f km (sayaçtan maliyete dahil edildi)", gapKm));
+        tv.setTextColor(getColor(R.color.text_muted));
+        tv.setTextSize(11.5f);
+        tv.setBackgroundResource(R.drawable.tile_bg);
+        tv.setPadding(dp(14), dp(9), dp(14), dp(9));
+        tv.setAlpha(0.75f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(10);
+        tv.setLayoutParams(lp);
+        return tv;
     }
 
     private View buildLatestVehicleCard(TripEfficiencyRecord.LatestVehicleSnapshot snap) {

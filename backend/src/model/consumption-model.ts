@@ -1,5 +1,7 @@
-export const CONSUMPTION_MODEL_VERSION = 'ridge-hvac-v1.0';
+export const CONSUMPTION_MODEL_VERSION = 'ridge-hvac-v1.1';
 export const MIN_CALIBRATION_TRIPS = 8;
+const AERO_ONSET_KMH = 55;
+const AERO_PRIOR_SLOPE = 2.45; // kWh/100km per 1000*(km/h)^2 above 55 km/h
 
 export interface ModelTripFeatures {
   id: string;
@@ -67,7 +69,7 @@ export function predictExpectedConsumption(
 
   const fitted = fitStandardizedRidgeModel(finalTrain, config);
   const rawPred = predictWithFittedModel(target, fitted);
-  const expected = Number(Math.max(8.0, Math.min(42.0, rawPred)).toFixed(2));
+  const expected = Number(Math.max(10.0, Math.min(46.0, rawPred)).toFixed(2));
   const residual = Number((target.actualConsumptionKwhPer100Km - expected).toFixed(3));
 
   return {
@@ -102,7 +104,7 @@ export function computeOutOfSampleResiduals(historicalTrips: ModelTripFeatures[]
       usableTrain = foldTrain;
     }
     const fitted = fitStandardizedRidgeModel(usableTrain, config);
-    const pred = Math.max(8.0, Math.min(42.0, predictWithFittedModel(heldOut, fitted)));
+    const pred = Math.max(10.0, Math.min(46.0, predictWithFittedModel(heldOut, fitted)));
     residuals.push(Number((heldOut.actualConsumptionKwhPer100Km - pred).toFixed(4)));
   }
   return residuals;
@@ -144,23 +146,28 @@ function filterCompatibleTrainingTrips(
 }
 
 function extractRawFeatureVector(trip: ModelTripFeatures, config: FeatureConfig): number[] {
-  const dist = Math.max(1.0, trip.distanceKm);
+  const dist = Math.max(1.5, trip.distanceKm);
   const hours = Math.max(0.03, trip.durationMinutes / 60);
   const avgSpeed = Math.min(180, dist / hours);
-  const highSpeedAero = Math.pow(Math.max(0, avgSpeed - 65), 2) / 1000;
+  const urbanSpeed = Math.min(AERO_ONSET_KMH, avgSpeed);
+  const highSpeedAero = Math.pow(Math.max(0, avgSpeed - AERO_ONSET_KMH), 2) / 1000;
+  const speedForAux = Math.max(18, Math.min(110, avgSpeed));
+  const heatingPer100Km = trip.heatingDemandMeanC * (40 / speedForAux);
+  const coolingPer100Km = trip.coolingDemandMeanC * (40 / speedForAux);
 
   const vec: number[] = [
     1 / dist,
-    avgSpeed,
+    urbanSpeed,
     highSpeedAero,
-    trip.heatingDemandMeanC,
-    trip.coolingDemandMeanC,
+    heatingPer100Km,
+    coolingPer100Km,
     trip.hvacAutoRatio,
   ];
 
   if (config.useBearing) {
+    const localWeight = 1 / (1 + dist / 45);
     const rad = ((trip.routeBearingDeg ?? 0) * Math.PI) / 180;
-    vec.push(Math.sin(rad), Math.cos(rad));
+    vec.push(Math.sin(rad) * localWeight, Math.cos(rad) * localWeight);
   }
   if (config.useFanSpeed) {
     // Manual blower intensity alongside separate Auto ratio
@@ -263,7 +270,7 @@ export function predictWithWeeklyModels(
   if (!chosen) return null;
 
   const rawPred = predictWithFittedModel(target, chosen);
-  const expected = Number(Math.max(8.0, Math.min(42.0, rawPred)).toFixed(2));
+  const expected = Number(Math.max(10.0, Math.min(46.0, rawPred)).toFixed(2));
   const residual = Number((target.actualConsumptionKwhPer100Km - expected).toFixed(3));
 
   return {
@@ -280,12 +287,13 @@ export function predictWithWeeklyModels(
 function fitStandardizedRidgeModel(
   trainTrips: ModelTripFeatures[],
   config: FeatureConfig,
-  lambda = 1.25
+  lambda = 1.75
 ): FittedRidgeModel {
   const rawX = trainTrips.map((t) => extractRawFeatureVector(t, config));
   const y = trainTrips.map((t) => t.actualConsumptionKwhPer100Km);
   const n = rawX.length;
   const p = rawX[0].length;
+  const coreMinStds = [0.08, 10.0, 0.75, 3.0, 3.0, 0.25];
 
   const means = new Array<number>(p).fill(0);
   const stds = new Array<number>(p).fill(1);
@@ -301,7 +309,8 @@ function fitStandardizedRidgeModel(
       sq += d * d;
     }
     const sd = Math.sqrt(sq / Math.max(1, n - 1));
-    stds[j] = sd > 1e-6 ? sd : 1.0;
+    const minStd = j < coreMinStds.length ? coreMinStds[j] : 0.25;
+    stds[j] = Math.max(minStd, sd);
   }
 
   // Design matrix Z with leading 1.0 intercept column
@@ -313,9 +322,7 @@ function fitStandardizedRidgeModel(
     const z = new Array<number>(dim);
     z[0] = 1.0;
     for (let j = 0; j < p; j++) {
-      z[j + 1] = stds[j] === 1.0 && Math.abs(rawX[i][j] - means[j]) < 1e-9
-        ? 0
-        : (rawX[i][j] - means[j]) / stds[j];
+      z[j + 1] = (rawX[i][j] - means[j]) / stds[j];
     }
     for (let r = 0; r < dim; r++) {
       b[r] += z[r] * y[i];
@@ -325,16 +332,30 @@ function fitStandardizedRidgeModel(
     }
   }
 
+  const aeroLambda = 8.0;
+  const wPrior3 = AERO_PRIOR_SLOPE * stds[2];
+
   for (let r = 0; r < dim; r++) {
     for (let c = 0; c < r; c++) {
       a[r][c] = a[c][r];
     }
-    if (r >= 1) {
+    if (r === 3) {
+      // Bayesian prior toward physical aerodynamic drag slope above 55 km/h
+      a[r][r] += aeroLambda;
+      b[r] += aeroLambda * wPrior3;
+    } else if (r >= 1) {
       a[r][r] += lambda; // Do not penalize intercept
     }
   }
 
   const weights = solveLinearSystem(a, b);
+  // Physical sign guard on aerodynamic drag term (zero-mean z[2] preserves intercept mean)
+  const minAeroW = 1.8 * stds[2];
+  const maxAeroW = 4.5 * stds[2];
+  weights[3] = Number.isFinite(weights[3])
+    ? Math.max(minAeroW, Math.min(maxAeroW, weights[3]))
+    : wPrior3;
+
   return { config, means, stds, weights, trainingTripCount: n };
 }
 

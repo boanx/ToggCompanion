@@ -138,6 +138,8 @@
           <button type="button" class="pill-btn" data-days="7">7 Gün</button>
           <button type="button" class="pill-btn active" data-days="30">30 Gün</button>
           <button type="button" class="pill-btn" data-days="90">90 Gün</button>
+          <button type="button" class="pill-btn" data-days="180">180 Gün</button>
+          <button type="button" class="pill-btn" data-days="365">365 Gün</button>
           <button type="button" class="pill-btn" data-days="all">Tümü</button>
         </div>
         <div class="costs-actions">
@@ -152,11 +154,11 @@
       <!-- Inline Form: JSON İçe Aktar -->
       <div id="cost-import-box" class="card inline-drawer hidden">
         <div class="panel-header">
-          <h3>Haftalık veya Tekil Fatura JSON İçe Aktar</h3>
+          <h3>Günlük, Haftalık veya Tekil Fatura JSON İçe Aktar</h3>
           <button id="btn-close-import" type="button" class="btn btn-ghost">Kapat</button>
         </div>
         <p class="muted small-note">
-          Drive'daki <code>sarj_kumulatif_haftalik_*.json</code> veya tekil fatura JSON dosyasını seçin ya da yapıştırın. Aynı fatura numarası tekrar yüklenirse çift kayıt oluşmaz.
+          Drive'daki <code>sarj_gunluk_YYYYMMDD_YYYYMMDD.json</code>, <code>sarj_kumulatif_haftalik_*.json</code> veya tekil fatura JSON dosyasını seçin ya da yapıştırın. Aynı fatura numarası tekrar yüklenirse çift kayıt oluşmaz; PayTR ön kayıtları e-Arşiv faturası geldiğinde güncellenir.
         </p>
         <div class="form-row">
           <input id="cost-json-file" type="file" accept=".json,application/json" />

@@ -14,6 +14,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -142,21 +143,27 @@ public final class CostTrackingActivity extends Activity {
         outer.addView(statusRow);
 
         // Period selector row
-        LinearLayout periodRow = new LinearLayout(this);
-        periodRow.setOrientation(LinearLayout.HORIZONTAL);
+        HorizontalScrollView periodScroll = new HorizontalScrollView(this);
+        periodScroll.setFillViewport(true);
+        periodScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout.LayoutParams perLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         perLp.bottomMargin = dp(10);
-        periodRow.setLayoutParams(perLp);
+        periodScroll.setLayoutParams(perLp);
 
-        int[] daysOpts = {7, 30, 90, 3650};
-        String[] dayLabels = {"7 Gün", "30 Gün", "90 Gün", "Tümü"};
+        LinearLayout periodRow = new LinearLayout(this);
+        periodRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        int[] daysOpts = {7, 30, 90, 180, 365, 3650};
+        String[] dayLabels = {"7 Gün", "30 Gün", "90 Gün", "180 Gün", "365 Gün", "Tümü"};
         Button[] dayButtons = new Button[daysOpts.length];
         for (int i = 0; i < daysOpts.length; i++) {
             final int dVal = daysOpts[i];
             Button b = styledOutlineButton(dayLabels[i],
                     dVal == selectedDays ? R.color.accent_togg : R.color.text_secondary);
             b.setTextSize(11.5f);
+            b.setSingleLine(true);
+            b.setPadding(dp(10), 0, dp(10), 0);
             dayButtons[i] = b;
             b.setOnClickListener(v -> {
                 selectedDays = dVal;
@@ -166,11 +173,14 @@ public final class CostTrackingActivity extends Activity {
                 }
                 refreshCosts();
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36), 1f);
             if (i < daysOpts.length - 1) lp.setMarginEnd(dp(6));
             periodRow.addView(b, lp);
         }
-        outer.addView(periodRow);
+        periodScroll.addView(periodRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        outer.addView(periodScroll);
 
         // Action row: + Fatura Ekle & JSON İçe Aktar
         LinearLayout actionRow = new LinearLayout(this);

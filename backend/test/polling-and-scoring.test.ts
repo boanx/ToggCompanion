@@ -520,10 +520,10 @@ describe('Trip History & Efficiency — HVAC Time-Weighting, Consumption Model &
     };
     assert.equal(body.trips.length, 16);
 
-    // First 8 historical trips must be withheld as "Kalibrasyon sürüyor"
+    // Initial trips start as 'Kalibrasyon sürüyor' (< 10 trips), then are automatically backfilled once calibration completes
     const trip1 = body.trips.find((t) => t.id === 'syn-trip-001')!;
-    assert.equal(trip1.efficiencyScore, null);
-    assert.equal(trip1.dataStatusLabel, 'Kalibrasyon sürüyor');
+    assert.notEqual(trip1.efficiencyScore, null);
+    assert.equal(trip1.dataStatusLabel, 'Puanlandı');
 
     // Trip 13 (Auto -> Fan 2) is scored and carries Turkish transition summary
     const trip13 = body.trips.find((t) => t.id === 'syn-trip-013')!;
@@ -625,6 +625,44 @@ describe('Trip History & Efficiency — HVAC Time-Weighting, Consumption Model &
     assert.equal(snapNext.sampleCount, 13);
 
     db.close();
+  });
+
+  it('12. prevents urban-trained negative speed slopes from collapsing long-distance highway predictions', () => {
+    const urbanTraining: ModelTripFeatures[] = [
+      { id: 'u1', distanceKm: 4.5, durationMinutes: 17, actualConsumptionKwhPer100Km: 42.0, routeBearingDeg: 115, heatingDemandMeanC: 16, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 6 },
+      { id: 'u2', distanceKm: 7.0, durationMinutes: 13.5, actualConsumptionKwhPer100Km: 35.0, routeBearingDeg: 228, heatingDemandMeanC: 16, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 1 },
+      { id: 'u3', distanceKm: 13.0, durationMinutes: 22.5, actualConsumptionKwhPer100Km: 31.3, routeBearingDeg: 297, heatingDemandMeanC: 20, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 6.5 },
+      { id: 'u4', distanceKm: 24.0, durationMinutes: 44.0, actualConsumptionKwhPer100Km: 27.2, routeBearingDeg: 119, heatingDemandMeanC: 25, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 0 },
+      { id: 'u5', distanceKm: 25.0, durationMinutes: 25.2, actualConsumptionKwhPer100Km: 29.5, routeBearingDeg: 33, heatingDemandMeanC: 19, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 4 },
+      { id: 'u6', distanceKm: 28.0, durationMinutes: 24.5, actualConsumptionKwhPer100Km: 17.6, routeBearingDeg: 291, heatingDemandMeanC: 19, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 4.5 },
+      { id: 'u7', distanceKm: 62.7, durationMinutes: 64.0, actualConsumptionKwhPer100Km: 20.3, routeBearingDeg: 47, heatingDemandMeanC: 19, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 4 },
+      { id: 'u8', distanceKm: 39.0, durationMinutes: 31.0, actualConsumptionKwhPer100Km: 21.0, routeBearingDeg: 125, heatingDemandMeanC: 16, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 3 },
+      { id: 'u9', distanceKm: 27.7, durationMinutes: 31.6, actualConsumptionKwhPer100Km: 17.6, routeBearingDeg: 291, heatingDemandMeanC: 23, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 0.5 },
+      { id: 'u10', distanceKm: 28.0, durationMinutes: 28.0, actualConsumptionKwhPer100Km: 27.9, routeBearingDeg: 111, heatingDemandMeanC: 20, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 4 },
+      { id: 'u11', distanceKm: 20.0, durationMinutes: 21.5, actualConsumptionKwhPer100Km: 21.7, routeBearingDeg: 267, heatingDemandMeanC: 17, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 0.5 },
+      { id: 'u12', distanceKm: 19.2, durationMinutes: 19.2, actualConsumptionKwhPer100Km: 21.2, routeBearingDeg: 343, heatingDemandMeanC: 21, coolingDemandMeanC: 0, hvacAutoRatio: 0, fanSpeedTimeWeighted: null, hasFanSpeedCoverage: false, warmupCooldownDeltaC: 2.5 },
+    ];
+    const highwayTrip: ModelTripFeatures = {
+      id: 'hwy-107',
+      distanceKm: 107.42,
+      durationMinutes: 65.19,
+      actualConsumptionKwhPer100Km: 25.0,
+      routeBearingDeg: 291,
+      heatingDemandMeanC: 23,
+      coolingDemandMeanC: 0,
+      hvacAutoRatio: 0,
+      fanSpeedTimeWeighted: null,
+      hasFanSpeedCoverage: false,
+      warmupCooldownDeltaC: 0.5,
+    };
+    const pred = predictExpectedConsumption(highwayTrip, urbanTraining);
+    assert.ok(pred);
+    assert.ok(
+      pred.expectedConsumptionKwhPer100Km >= 22.0 && pred.expectedConsumptionKwhPer100Km <= 34.0,
+      `Expected highway prediction in [22, 34], got ${pred.expectedConsumptionKwhPer100Km}`
+    );
+    const scored = scoreTripEfficiency(25.0, pred.expectedConsumptionKwhPer100Km, [-6, -4, -2, -1, 0, 1, 2, 4, 6, -3, 3, 0]);
+    assert.ok(scored.score !== null && scored.score >= 30 && scored.score <= 80, `Expected reasonable highway score, got ${scored.score}`);
   });
 });
 

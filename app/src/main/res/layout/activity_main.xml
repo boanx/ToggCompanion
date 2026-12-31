@@ -320,43 +320,6 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <!-- Visual Vehicle & TPMS -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="14dp"
-                        android:background="@drawable/card_bg"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <com.togg.companion.ui.VehicleStatusVisualView
-                            android:id="@+id/tires_detail_visual"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <TextView
-                            android:id="@+id/tv_tpms_sensor_status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/badge_pill"
-                            android:paddingHorizontal="12dp"
-                            android:paddingVertical="4dp"
-                            android:text="Sensörler Normal"
-                            android:textColor="@color/status_green"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="Önerilen: 36 PSI"
-                            android:textColor="@color/text_muted"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
                     <!-- 4-Wheel TPMS Grid -->
                     <LinearLayout
                         android:layout_width="match_parent"

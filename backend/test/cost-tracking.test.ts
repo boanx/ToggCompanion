@@ -553,4 +553,126 @@ test('detects offline charging session from SoC jump when live isCharging was mi
   db.close();
 });
 
+test('ingests sarj_gunluk JSON (including empty valid reports), upgrades PayTR rows to official e-Arşiv without duplicates, and computes 180/365 rolling windows', async () => {
+  const db = createDb();
+  const env: Env = { DB: db, TRIP_API_TOKEN: API_TOKEN, TELEMETRY_PROVIDER: 'synthetic' };
+  const nowMs = Date.parse('2026-12-31T08:00:00Z');
+
+  // 1. Empty valid daily report returns HTTP 200
+  const emptyResp = await handleFetch(
+    new Request('https://example.workers.dev/api/v1/invoices', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tarih: '2026-12-31',
+        baslangic_tarihi: '2026-12-31',
+        bitis_tarihi: '2026-12-31',
+        rapor_tarihi: '2026-12-31',
+        gunluk_ozet: { fatura_sayisi: 0, toplam_kwh: 0, toplam_tl: 0, isgaliye_haric_tl: 0 },
+        sarj_kayitlari: [],
+      }),
+    }),
+    env
+  );
+  assert.equal(emptyResp.status, 200);
+
+  // 2. Daily PayTR temporary record arrives first
+  await ingestInvoicesPayload(
+    db,
+    {
+      tarih: '2026-12-30',
+      rapor_tarihi: '2026-12-31',
+      gunluk_ozet: { fatura_sayisi: 1, toplam_kwh: 21.234, toplam_tl: 186.65 },
+      sarj_kayitlari: [
+        {
+          tarih: '2026-12-30',
+          saglayici: 'B-Force (Başer Otomotiv)',
+          fatura_no: 'P1798624444079135041312109386',
+          kwh: 21.234,
+          tutar_tl: 186.65,
+          tur: 'sarj',
+          pdf_mevcut: false,
+          kaynak: 'PayTR',
+        },
+      ],
+    },
+    nowMs
+  );
+
+  // 3. Official e-Arşiv arrives later referencing the PayTR number -> upgrades in place!
+  const upgradeRes = await ingestInvoicesPayload(
+    db,
+    {
+      sarj_kayitlari: [
+        {
+          tarih: '2026-12-30',
+          saglayici: 'B-Force (Başer Otomotiv)',
+          fatura_no: 'BEA2026000014999',
+          kwh: 21.234,
+          tutar_tl: 186.65,
+          tur: 'sarj',
+          pdf_mevcut: false,
+          kaynak: 'e-Arşiv bağlantı (PayTR P1798624444079135041312109386 tekilleştirildi)',
+        },
+      ],
+    },
+    nowMs + 1000
+  );
+  assert.equal(upgradeRes.inserted, 0);
+  assert.equal(upgradeRes.updated, 1);
+
+  // 4. Re-ingesting the daily PayTR record after official upgrade must skip without duplicating!
+  const dupRes = await ingestInvoicesPayload(
+    db,
+    {
+      tarih: '2026-12-30',
+      rapor_tarihi: '2026-12-31',
+      sarj_kayitlari: [
+        {
+          tarih: '2026-12-30',
+          saglayici: 'B-Force (Başer Otomotiv)',
+          fatura_no: 'P1798624444079135041312109386',
+          kwh: 21.234,
+          tutar_tl: 186.65,
+          tur: 'sarj',
+          pdf_mevcut: false,
+          kaynak: 'PayTR',
+        },
+      ],
+    },
+    nowMs + 2000
+  );
+  assert.equal(dupRes.inserted, 0);
+  assert.equal(dupRes.updated, 0);
+  assert.equal(dupRes.skipped, 1);
+  assert.equal(dupRes.emptyValidReport, true);
+
+  // 5. Add older invoices for 180d vs 365d rolling windows
+  await ingestInvoicesPayload(
+    db,
+    {
+      sarj_kayitlari: [
+        { tarih: '2026-08-15', saglayici: 'Trugo', fatura_no: 'TR-180D', kwh: 40, tutar_tl: 480, tur: 'sarj' },
+        { tarih: '2026-03-10', saglayici: 'ZES', fatura_no: 'ZES-365D', kwh: 30, tutar_tl: 420, tur: 'sarj' },
+        { tarih: '2025-11-01', saglayici: 'Zeplin', fatura_no: 'ZP-OLD', kwh: 20, tutar_tl: 100, tur: 'sarj' },
+      ],
+    },
+    nowMs + 3000
+  );
+
+  const p7 = await getCostOverview(db, 7, nowMs);
+  const p180 = await getCostOverview(db, 180, nowMs);
+  const p365 = await getCostOverview(db, 365, nowMs);
+  const pAll = await getCostOverview(db, 3650, nowMs);
+
+  assert.equal(p7.invoices.filter((i) => i.chargedDate === '2026-12-30').length, 1);
+  assert.equal(p7.invoices.find((i) => i.chargedDate === '2026-12-30')?.invoiceNo, 'BEA2026000014999');
+  assert.equal(p7.period.totalTry, 186.65);
+  assert.equal(p180.period.totalTry, 666.65);
+  assert.equal(p365.period.totalTry, 1086.65);
+  assert.equal(pAll.period.totalTry, 1186.65);
+
+  db.close();
+});
+
 

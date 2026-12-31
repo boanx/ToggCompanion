@@ -45,6 +45,7 @@ export const LEASE_TTL_MS = 45_000;
 export const MOVEMENT_ODOMETER_THRESHOLD_KM = 0.03;
 export const STATIONARY_PARK_CONFIRM_MS = 4 * 60_000;
 export const MAX_FRESH_DRIVING_SAMPLE_AGE_MS = 4 * 60_000;
+export const MIN_SCORABLE_TRIP_DISTANCE_KM = 1.5;
 
 interface ActiveDriveSessionState {
   startMeasuredAtMs: number;
@@ -340,14 +341,22 @@ export async function ensureWeeklyEfficiencyCurve(
     .first<Record<string, unknown>>();
   const existing = parseCurveSnapshotRow(existingRow);
 
-  if (!force && existing && existing.weekKey === window.weekKey && existing.sampleCount >= MIN_NORMAL_RESIDUALS) {
+  if (
+    !force &&
+    existing &&
+    existing.weekKey === window.weekKey &&
+    existing.sampleCount >= MIN_NORMAL_RESIDUALS &&
+    existing.models?.modelVersion === CONSUMPTION_MODEL_VERSION
+  ) {
+    await backfillPendingCalibrationTrips(db, sourceKey, existing).catch(() => 0);
     return existing;
   }
 
   let trainingFeatures: ModelTripFeatures[] = [];
   let isBootstrap = false;
+  const existingCurrentModel = existing?.models?.modelVersion === CONSUMPTION_MODEL_VERSION;
 
-  if (!force && (!existing || existing.weekKey !== window.weekKey)) {
+  if (!force && (!existing || existing.weekKey !== window.weekKey || !existingCurrentModel)) {
     const mondayFeatures = await loadHistoricalCalibrationFeatures(
       db,
       sourceKey,
@@ -361,11 +370,12 @@ export async function ensureWeeklyEfficiencyCurve(
       const fallbackFeatures = await loadHistoricalCalibrationFeatures(db, sourceKey);
       if (
         fallbackFeatures.length >= MIN_NORMAL_RESIDUALS &&
-        (!existing || existing.sampleCount < MIN_NORMAL_RESIDUALS)
+        (!existing || existing.sampleCount < MIN_NORMAL_RESIDUALS || !existingCurrentModel)
       ) {
         trainingFeatures = fallbackFeatures;
         isBootstrap = true;
-      } else if (existing && existing.sampleCount >= MIN_NORMAL_RESIDUALS) {
+      } else if (existing && existing.sampleCount >= MIN_NORMAL_RESIDUALS && existingCurrentModel) {
+        await backfillPendingCalibrationTrips(db, sourceKey, existing).catch(() => 0);
         return existing;
       }
     }
@@ -423,7 +433,7 @@ export async function ensureWeeklyEfficiencyCurve(
     )
     .run();
 
-  return {
+  const snapshot: StoredWeeklyCurveSnapshot = {
     sourceKey,
     weekKey: window.weekKey,
     scheduledCutoffMs: window.cutoffMs,
@@ -433,6 +443,8 @@ export async function ensureWeeklyEfficiencyCurve(
     models,
     distribution,
   };
+  await backfillPendingCalibrationTrips(db, sourceKey, snapshot).catch(() => 0);
+  return snapshot;
 }
 
 export async function getWeeklyCurveStatus(
@@ -1564,15 +1576,16 @@ async function resolveCompletedTripForPark(
     null;
 
   if (direct) {
+    const directMeasured = direct.distanceKm >= MIN_SCORABLE_TRIP_DISTANCE_KM;
     if (odoDeltaKm === null) {
-      return { summary: direct, isMeasuredConsumption: true };
+      return { summary: direct, isMeasuredConsumption: directMeasured };
     }
     const baselineCurrent = session?.baselineCounters?.currentTrip ?? null;
     const changedFromBaseline = !baselineCurrent || !sameTripCounterValues(direct, baselineCurrent);
     if (changedFromBaseline) {
       const tol = Math.max(1.5, odoDeltaKm * 0.30);
       if (Math.abs(direct.distanceKm - odoDeltaKm) <= tol) {
-        return { summary: direct, isMeasuredConsumption: true };
+        return { summary: direct, isMeasuredConsumption: directMeasured };
       }
       if (direct.distanceKm > odoDeltaKm && endOdoKm !== null) {
         const prevTrip = await db
@@ -1608,7 +1621,7 @@ async function resolveCompletedTripForPark(
               endedAtRef - Number(prevTrip.ended_measured_at_ms) <= 6 * 3600_000 &&
               Math.abs(direct.distanceKm - Number(prevTrip.distance_km) - odoDeltaKm) <= tol
             ) {
-              return { summary: direct, isMeasuredConsumption: true };
+              return { summary: direct, isMeasuredConsumption: directMeasured };
             }
           }
         }
@@ -1670,6 +1683,7 @@ async function resolveCompletedTripForPark(
 
   let consumptionKwhPer100Km: number | null = null;
   let isMeasuredConsumption = false;
+  const meetsMinDist = odoDeltaKm >= MIN_SCORABLE_TRIP_DISTANCE_KM;
 
   // 2a: Low-noise monotonic counter delta across lastChargeTrip, myTrip, currentTrip
   let bestCounterDist = Infinity;
@@ -1681,14 +1695,14 @@ async function resolveCompletedTripForPark(
     const dDist = b1.distanceKm - b0.distanceKm;
     if (dDist <= 0) continue;
     if (Math.abs(dDist - odoDeltaKm) > Math.max(1.2, odoDeltaKm * 0.25)) continue;
-    if (b1.distanceKm / dDist > 12) continue;
+    if (b1.distanceKm / dDist > 25) continue;
     const e0 = (b0.distanceKm * b0.averageConsumptionKwhPer100Km) / 100;
     const e1 = (b1.distanceKm * b1.averageConsumptionKwhPer100Km) / 100;
     const cons = (100 * (e1 - e0)) / dDist;
     if (Number.isFinite(cons) && cons >= 6.0 && cons <= 55.0 && b1.distanceKm < bestCounterDist) {
       bestCounterDist = b1.distanceKm;
       consumptionKwhPer100Km = cons;
-      isMeasuredConsumption = true;
+      isMeasuredConsumption = meetsMinDist;
     }
   }
 
@@ -1704,7 +1718,7 @@ async function resolveCompletedTripForPark(
       b1.averageConsumptionKwhPer100Km <= 55.0
     ) {
       consumptionKwhPer100Km = b1.averageConsumptionKwhPer100Km;
-      isMeasuredConsumption = true;
+      isMeasuredConsumption = meetsMinDist;
     }
   }
 
@@ -1720,7 +1734,7 @@ async function resolveCompletedTripForPark(
     const cons = (100 * (startEnergy - endEnergy)) / odoDeltaKm;
     if (Number.isFinite(cons) && cons >= 6.0 && cons <= 58.0) {
       consumptionKwhPer100Km = cons;
-      isMeasuredConsumption = true;
+      isMeasuredConsumption = meetsMinDist;
     }
   }
 
@@ -1736,6 +1750,7 @@ async function resolveCompletedTripForPark(
   );
   if (
     consumptionKwhPer100Km === null &&
+    meetsMinDist &&
     startSoc !== null &&
     endSoc !== null &&
     startSoc - endSoc > 0
@@ -1744,15 +1759,36 @@ async function resolveCompletedTripForPark(
     const rawCons = (((deltaSoc / 100) * usableCapacityKwh) / odoDeltaKm) * 100;
     const hasFractionalSoc = !Number.isInteger(startSoc) || !Number.isInteger(endSoc);
     const hasSufficientResolution = hasFractionalSoc
-      ? odoDeltaKm >= 2.0 && deltaSoc >= 0.3
-      : (odoDeltaKm >= 8.0 && deltaSoc >= 1) || (odoDeltaKm >= 4.5 && deltaSoc >= 2);
+      ? odoDeltaKm >= MIN_SCORABLE_TRIP_DISTANCE_KM && deltaSoc >= 0.2
+      : odoDeltaKm >= MIN_SCORABLE_TRIP_DISTANCE_KM && deltaSoc >= 1;
     if (
       Number.isFinite(rawCons) &&
       rawCons >= 7.0 &&
       rawCons <= 55.0 &&
       hasSufficientResolution
     ) {
-      consumptionKwhPer100Km = rawCons;
+      if (!hasFractionalSoc && odoDeltaKm < 5.0) {
+        const refCounter =
+          endCounters?.lastChargeTrip ??
+          endCounters?.myTrip ??
+          endCounters?.currentTrip ??
+          baseCounters?.currentTrip ??
+          null;
+        if (
+          refCounter &&
+          Number.isFinite(refCounter.averageConsumptionKwhPer100Km) &&
+          refCounter.averageConsumptionKwhPer100Km >= 8.0 &&
+          refCounter.averageConsumptionKwhPer100Km <= 48.0
+        ) {
+          const wRaw = (odoDeltaKm * odoDeltaKm) / (odoDeltaKm * odoDeltaKm + 6.25);
+          consumptionKwhPer100Km =
+            wRaw * rawCons + (1 - wRaw) * refCounter.averageConsumptionKwhPer100Km;
+        } else {
+          consumptionKwhPer100Km = rawCons;
+        }
+      } else {
+        consumptionKwhPer100Km = rawCons;
+      }
       isMeasuredConsumption = true;
     }
   }
@@ -1803,6 +1839,9 @@ async function resolveCompletedTripForPark(
 
   if (consumptionKwhPer100Km === null || !Number.isFinite(consumptionKwhPer100Km) || consumptionKwhPer100Km <= 0) {
     consumptionKwhPer100Km = 18.5;
+    isMeasuredConsumption = false;
+  }
+  if (!meetsMinDist) {
     isMeasuredConsumption = false;
   }
 
@@ -2375,6 +2414,363 @@ export async function repairHistoricalMissingTelemetryTrips(db: D1Database): Pro
   return repaired;
 }
 
+export interface HistoricalRecalculationSummary {
+  sourceKeys: string[];
+  upgradedResolutionCount: number;
+  rescoredCount: number;
+  curveSampleCount: number;
+}
+
+async function backfillPendingCalibrationTrips(
+  db: D1Database,
+  sourceKey: string,
+  curve: StoredWeeklyCurveSnapshot
+): Promise<number> {
+  if (
+    !curve.distribution ||
+    curve.distribution.supportedMethod === null ||
+    curve.sampleCount < MIN_NORMAL_RESIDUALS
+  ) {
+    return 0;
+  }
+  const pendingRes = await db
+    .prepare(
+      `SELECT id FROM trips
+       WHERE source_key = ?
+         AND score_withheld_reason = 'INSUFFICIENT_CALIBRATION'
+         AND distance_km >= 1.5`
+    )
+    .bind(sourceKey)
+    .all<{ id: string }>();
+  if (pendingRes.results.length === 0) return 0;
+
+  const allFeatures = await loadHistoricalCalibrationFeatures(db, sourceKey);
+  if (allFeatures.length < MIN_NORMAL_RESIDUALS) return 0;
+
+  const featureMap = new Map<string, ModelTripFeatures>();
+  for (const f of allFeatures) featureMap.set(f.id, f);
+
+  let updated = 0;
+  for (const row of pendingRes.results) {
+    const target = featureMap.get(String(row.id));
+    if (!target) continue;
+    const trainSet = allFeatures.filter((f) => f.id !== target.id);
+    const prediction = predictExpectedConsumption(target, trainSet);
+    if (!prediction) continue;
+    const scored = scoreTripEfficiency(
+      target.actualConsumptionKwhPer100Km,
+      prediction.expectedConsumptionKwhPer100Km,
+      curve.distribution.residuals
+    );
+    if (scored.score === null) continue;
+    await db
+      .prepare(
+        `UPDATE trips
+         SET expected_consumption_kwh_per_100km = ?,
+             residual_kwh_per_100km = ?,
+             efficiency_score = ?,
+             scoring_method = ?,
+             score_withheld_reason = NULL,
+             data_status_label = 'Puanlandı',
+             model_version = ?,
+             calibration_trip_count = ?
+         WHERE id = ?`
+      )
+      .bind(
+        prediction.expectedConsumptionKwhPer100Km,
+        prediction.residualKwhPer100Km,
+        scored.score,
+        scored.scoringMethod,
+        prediction.modelVersion,
+        prediction.calibrationTripCount,
+        target.id
+      )
+      .run();
+    updated++;
+  }
+  return updated;
+}
+
+/**
+ * One-time or on-demand full historical recalculation:
+ * 1) Enforces the 1.5 km minimum resolution floor.
+ * 2) Unlocks historical >= 1.5 km COARSE_ENERGY_RESOLUTION odo-seg- trips that have a measured SoC drop.
+ * 3) Repairs distorted missing-telemetry trips.
+ * 4) Refits the efficiency curve snapshot with the current model version.
+ * 5) Re-scores all eligible trips strictly out-of-sample (LOOCV).
+ */
+export async function recalculateHistoricalTrips(
+  db: D1Database,
+  options: { sourceKey?: string; nowMs: number }
+): Promise<HistoricalRecalculationSummary> {
+  const sourceKeys: string[] = [];
+  if (options.sourceKey) {
+    sourceKeys.push(options.sourceKey);
+  } else {
+    const srcRes = await db
+      .prepare('SELECT DISTINCT source_key FROM trips')
+      .all<{ source_key: string }>();
+    for (const r of srcRes.results) {
+      if (r.source_key) sourceKeys.push(String(r.source_key));
+    }
+  }
+
+  let upgradedResolutionCount = 0;
+  let rescoredCount = 0;
+  let curveSampleCount = 0;
+
+  for (const sourceKey of sourceKeys) {
+    // 1. Enforce < 1.5 km floor
+    await db
+      .prepare(
+        `UPDATE trips
+         SET expected_consumption_kwh_per_100km = NULL,
+             residual_kwh_per_100km = NULL,
+             efficiency_score = NULL,
+             scoring_method = NULL,
+             score_withheld_reason = 'COARSE_ENERGY_RESOLUTION',
+             data_status_label = 'Kısa sürüş (enerji çözünürlüğü düşük)'
+         WHERE source_key = ? AND distance_km < 1.5`
+      )
+      .bind(sourceKey)
+      .run();
+
+    // 2. Unlock historical odo-seg- trips >= 1.5 km with measured battery_soc drop
+    const coarseRes = await db
+      .prepare(
+        `SELECT id, source_trip_id, started_measured_at_ms, ended_measured_at_ms,
+                duration_minutes, distance_km, actual_consumption_kwh_per_100km,
+                observation_coverage_ratio, hvac_coverage_ratio,
+                outside_temp_mean_c, cabin_temp_end_c
+         FROM trips
+         WHERE source_key = ?
+           AND distance_km >= 1.5
+           AND score_withheld_reason = 'COARSE_ENERGY_RESOLUTION'`
+      )
+      .bind(sourceKey)
+      .all<{
+        id: string;
+        source_trip_id: string | null;
+        started_measured_at_ms: number | null;
+        ended_measured_at_ms: number;
+        duration_minutes: number;
+        distance_km: number;
+        actual_consumption_kwh_per_100km: number;
+        observation_coverage_ratio: number;
+        hvac_coverage_ratio: number;
+        outside_temp_mean_c: number | null;
+        cabin_temp_end_c: number | null;
+      }>();
+
+    for (const row of coarseRes.results) {
+      const bounds = parseOdoSegmentBounds(row.source_trip_id ?? row.id);
+      if (!bounds) continue;
+      const [startOdoKm, endOdoKm] = bounds;
+      const distKm = Number(row.distance_km);
+      const endedMs = Number(row.ended_measured_at_ms);
+      const startedMs =
+        row.started_measured_at_ms !== null
+          ? Number(row.started_measured_at_ms)
+          : endedMs - Math.round(Number(row.duration_minutes) * 60_000);
+
+      const obsRes = await db
+        .prepare(
+          `SELECT vehicle_measured_at_ms, odometer_km, battery_soc
+           FROM telemetry_observations
+           WHERE source_key = ?
+             AND battery_soc IS NOT NULL
+             AND vehicle_measured_at_ms BETWEEN ? AND ?
+           ORDER BY vehicle_measured_at_ms ASC`
+        )
+        .bind(sourceKey, startedMs - 10 * 60_000, endedMs + 2 * 60_000)
+        .all<{
+          vehicle_measured_at_ms: number;
+          odometer_km: number | null;
+          battery_soc: number;
+        }>();
+      const obs = obsRes.results;
+      if (obs.length === 0) continue;
+
+      let startSoc: number | null = null;
+      const startCandidates = obs.filter(
+        (o) =>
+          Number(o.vehicle_measured_at_ms) <= startedMs + 60_000 &&
+          (o.odometer_km === null || Number(o.odometer_km) <= startOdoKm + 0.6)
+      );
+      if (startCandidates.length > 0) {
+        startSoc = Number(startCandidates[startCandidates.length - 1].battery_soc);
+      } else {
+        const first = obs[0];
+        if (first.odometer_km === null || Number(first.odometer_km) < endOdoKm) {
+          startSoc = Number(first.battery_soc);
+        }
+      }
+
+      let endSoc: number | null = null;
+      const endCandidates = obs.filter(
+        (o) =>
+          Number(o.vehicle_measured_at_ms) <= endedMs + 90_000 &&
+          (o.odometer_km === null || Number(o.odometer_km) >= endOdoKm - 0.6)
+      );
+      if (endCandidates.length > 0) {
+        endSoc = Number(endCandidates[endCandidates.length - 1].battery_soc);
+      } else {
+        const within = obs.filter(
+          (o) =>
+            Number(o.vehicle_measured_at_ms) >= startedMs &&
+            Number(o.vehicle_measured_at_ms) <= endedMs + 60_000
+        );
+        if (within.length > 0) {
+          endSoc = Number(within[within.length - 1].battery_soc);
+        }
+      }
+
+      if (startSoc === null || endSoc === null || startSoc - endSoc <= 0) continue;
+      const deltaSoc = startSoc - endSoc;
+      const hasFractional = !Number.isInteger(startSoc) || !Number.isInteger(endSoc);
+      if (hasFractional ? deltaSoc < 0.2 : deltaSoc < 1) continue;
+
+      const rawCons = (((deltaSoc / 100) * 85.0) / distKm) * 100;
+      if (!Number.isFinite(rawCons) || rawCons < 7.0 || rawCons > 55.0) continue;
+
+      const storedCons = Number(row.actual_consumption_kwh_per_100km);
+      let newCons = rawCons;
+      if (!hasFractional && distKm < 5.0 && storedCons >= 8.0 && storedCons <= 48.0) {
+        const wRaw = (distKm * distKm) / (distKm * distKm + 6.25);
+        newCons = wRaw * rawCons + (1 - wRaw) * storedCons;
+      }
+
+      const hasCoverage =
+        Number(row.hvac_coverage_ratio) >= 0.60 ||
+        (Number(row.observation_coverage_ratio) >= 0.50 &&
+          row.outside_temp_mean_c !== null &&
+          row.cabin_temp_end_c !== null);
+
+      await db
+        .prepare(
+          `UPDATE trips
+           SET actual_consumption_kwh_per_100km = ?,
+               score_withheld_reason = ?,
+               data_status_label = ?
+           WHERE id = ?`
+        )
+        .bind(
+          Number(newCons.toFixed(2)),
+          hasCoverage ? 'INSUFFICIENT_CALIBRATION' : 'INSUFFICIENT_HVAC_DATA',
+          hasCoverage ? 'Kalibrasyon sürüyor' : 'Klima verisi yetersiz',
+          row.id
+        )
+        .run();
+      upgradedResolutionCount++;
+    }
+
+    // 3. Repair distorted missing-telemetry rows
+    await repairHistoricalMissingTelemetryTrips(db);
+
+    // 4. Force-rebuild weekly efficiency curve snapshot with current model version
+    const curve = await ensureWeeklyEfficiencyCurve(db, sourceKey, options.nowMs, true);
+    if (curve && curve.sampleCount > curveSampleCount) {
+      curveSampleCount = curve.sampleCount;
+    }
+
+    // 5. Re-score ALL eligible trips strictly out-of-sample (LOOCV)
+    const allFeatures = await loadHistoricalCalibrationFeatures(db, sourceKey);
+    const loocvResiduals = computeOutOfSampleResiduals(allFeatures);
+    const distribution = analyzeResidualDistribution(loocvResiduals);
+
+    for (const target of allFeatures) {
+      const trainSet = allFeatures.filter((f) => f.id !== target.id);
+      const pred = predictExpectedConsumption(target, trainSet);
+      if (!pred || distribution.supportedMethod === null || allFeatures.length < MIN_NORMAL_RESIDUALS) {
+        await db
+          .prepare(
+            `UPDATE trips
+             SET expected_consumption_kwh_per_100km = ?,
+                 residual_kwh_per_100km = ?,
+                 efficiency_score = NULL,
+                 scoring_method = NULL,
+                 score_withheld_reason = 'INSUFFICIENT_CALIBRATION',
+                 data_status_label = 'Kalibrasyon sürüyor',
+                 model_version = ?,
+                 calibration_trip_count = ?
+             WHERE id = ?`
+          )
+          .bind(
+            pred?.expectedConsumptionKwhPer100Km ?? null,
+            pred?.residualKwhPer100Km ?? null,
+            CONSUMPTION_MODEL_VERSION,
+            trainSet.length,
+            target.id
+          )
+          .run();
+        continue;
+      }
+
+      const scored = scoreTripEfficiency(
+        target.actualConsumptionKwhPer100Km,
+        pred.expectedConsumptionKwhPer100Km,
+        loocvResiduals
+      );
+      if (scored.score === null) {
+        await db
+          .prepare(
+            `UPDATE trips
+             SET expected_consumption_kwh_per_100km = ?,
+                 residual_kwh_per_100km = ?,
+                 efficiency_score = NULL,
+                 scoring_method = NULL,
+                 score_withheld_reason = 'INSUFFICIENT_CALIBRATION',
+                 data_status_label = 'Kalibrasyon sürüyor',
+                 model_version = ?,
+                 calibration_trip_count = ?
+             WHERE id = ?`
+          )
+          .bind(
+            pred.expectedConsumptionKwhPer100Km,
+            pred.residualKwhPer100Km,
+            pred.modelVersion,
+            pred.calibrationTripCount,
+            target.id
+          )
+          .run();
+        continue;
+      }
+
+      await db
+        .prepare(
+          `UPDATE trips
+           SET expected_consumption_kwh_per_100km = ?,
+               residual_kwh_per_100km = ?,
+               efficiency_score = ?,
+               scoring_method = ?,
+               score_withheld_reason = NULL,
+               data_status_label = 'Puanlandı',
+               model_version = ?,
+               calibration_trip_count = ?
+           WHERE id = ?`
+        )
+        .bind(
+          pred.expectedConsumptionKwhPer100Km,
+          pred.residualKwhPer100Km,
+          scored.score,
+          scored.scoringMethod,
+          pred.modelVersion,
+          pred.calibrationTripCount,
+          target.id
+        )
+        .run();
+      rescoredCount++;
+    }
+  }
+
+  return {
+    sourceKeys,
+    upgradedResolutionCount,
+    rescoredCount,
+    curveSampleCount,
+  };
+}
+
 interface CalibrationRow {
   id: string;
   distance_km: number;
@@ -2404,7 +2800,7 @@ async function countValidCalibrationTrips(db: D1Database, sourceKey: string): Pr
            )
          )
          AND (score_withheld_reason IS NULL OR score_withheld_reason = 'INSUFFICIENT_CALIBRATION')
-         AND distance_km >= 1.0`
+         AND distance_km >= 1.5`
     )
     .bind(sourceKey)
     .first<{ cnt: number }>();
@@ -2435,7 +2831,7 @@ export async function loadHistoricalCalibrationFeatures(
            )
          )
          AND (score_withheld_reason IS NULL OR score_withheld_reason = 'INSUFFICIENT_CALIBRATION')
-         AND distance_km >= 1.0
+         AND distance_km >= 1.5
        ORDER BY ended_measured_at_ms ASC`
     : `SELECT id, distance_km, duration_minutes, actual_consumption_kwh_per_100km,
               route_bearing_deg, heating_degree_minutes, cooling_degree_minutes,
@@ -2452,7 +2848,7 @@ export async function loadHistoricalCalibrationFeatures(
            )
          )
          AND (score_withheld_reason IS NULL OR score_withheld_reason = 'INSUFFICIENT_CALIBRATION')
-         AND distance_km >= 1.0
+         AND distance_km >= 1.5
        ORDER BY ended_measured_at_ms ASC`;
 
   const stmt = hasCutoff

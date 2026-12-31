@@ -19,6 +19,7 @@ import {
   getStoredTripById,
   getWeeklyCurveStatus,
   listStoredTrips,
+  recalculateHistoricalTrips,
   repairHistoricalMissingTelemetryTrips,
   runScheduledPollTick,
   setDriveWatchMode,
@@ -213,6 +214,7 @@ export async function handleFetch(
     const isInvoicesPath = url.pathname === '/api/v1/invoices';
     const isInvoiceItemPath = url.pathname.startsWith('/api/v1/invoices/');
     const isCostSettingsPath = url.pathname === '/api/v1/costs/settings';
+    const isRecalculatePath = url.pathname === '/api/v1/trips/recalculate';
 
     if (isConfigPath || isAbrpPath) {
       if (request.method !== 'POST' && request.method !== 'DELETE') {
@@ -221,7 +223,13 @@ export async function handleFetch(
           405
         );
       }
-    } else if (isDriveWatchPath || isAbrpSendNowPath || isInvoicesPath || isCostSettingsPath) {
+    } else if (
+      isDriveWatchPath ||
+      isAbrpSendNowPath ||
+      isInvoicesPath ||
+      isCostSettingsPath ||
+      isRecalculatePath
+    ) {
       if (request.method !== 'POST') {
         return jsonResponse(
           { error: 'Bu uç nokta yalnızca POST isteklerini kabul eder.' },
@@ -587,7 +595,7 @@ export async function handleFetch(
       });
     }
 
-    if (url.pathname.startsWith('/api/v1/trips/')) {
+    if (url.pathname.startsWith('/api/v1/trips/') && !isRecalculatePath) {
       const tripId = decodeURIComponent(url.pathname.slice('/api/v1/trips/'.length)).trim();
       if (!tripId) {
         return jsonResponse({ error: 'Yolculuk kimliği eksik.' }, 400);
@@ -658,11 +666,35 @@ export async function handleFetch(
       return jsonResponse(overview);
     }
 
+    if (isRecalculatePath && request.method === 'POST') {
+      try {
+        const body = await readBoundedRequestJson(request).catch(() => ({} as Record<string, unknown>));
+        const sourceKey =
+          typeof body.sourceKey === 'string' && body.sourceKey.trim().length > 0
+            ? body.sourceKey.trim()
+            : undefined;
+        const summary = await recalculateHistoricalTrips(env.DB, {
+          sourceKey,
+          nowMs: Date.now(),
+        });
+        return jsonResponse({ ok: true, summary });
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Geçmiş sürüşler yeniden hesaplanamadı.' },
+          500
+        );
+      }
+    }
+
     if (isInvoicesPath && request.method === 'POST') {
       try {
         const body = await readBoundedRequestJson(request, MAX_INVOICE_BODY_BYTES);
         const result = await ingestInvoicesPayload(env.DB, body, Date.now());
-        if (result.totalProcessed === 0 && result.anchorsUpserted === 0) {
+        if (
+          result.totalProcessed === 0 &&
+          result.anchorsUpserted === 0 &&
+          !result.emptyValidReport
+        ) {
           return jsonResponse(
             {
               error: 'Geçerli fatura veya kilometre kaydı bulunamadı. JSON biçimini kontrol edin.',

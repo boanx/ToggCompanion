@@ -371,11 +371,50 @@ async function resolveOdometerNearDate(
   return null;
 }
 
+function isTempPaytrInvoiceNo(no: string): boolean {
+  return /^P\d{15,}$/i.test(no.trim());
+}
+
+function extractReferencedPaytrNo(sourceNote: string): string | null {
+  const m = sourceNote.match(/\b(P\d{15,})\b/i);
+  return m ? m[1].toUpperCase() : null;
+}
+
 export async function ingestInvoicesPayload(
   db: D1Database,
   rawBody: Record<string, unknown>,
   nowMs: number
 ): Promise<InvoiceIngestResult> {
+  if (Array.isArray(rawBody.files)) {
+    const merged: InvoiceIngestResult = {
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+      totalProcessed: 0,
+      anchorsUpserted: 0,
+      matchedSessions: 0,
+    };
+    let sawEmptyValid = false;
+    for (const fileEntry of rawBody.files) {
+      if (!fileEntry || typeof fileEntry !== 'object' || Array.isArray(fileEntry)) {
+        merged.skipped++;
+        continue;
+      }
+      const sub = await ingestInvoicesPayload(db, fileEntry as Record<string, unknown>, nowMs);
+      merged.inserted += sub.inserted;
+      merged.updated += sub.updated;
+      merged.skipped += sub.skipped;
+      merged.totalProcessed += sub.totalProcessed;
+      merged.anchorsUpserted += sub.anchorsUpserted;
+      merged.matchedSessions += sub.matchedSessions;
+      if (sub.emptyValidReport) sawEmptyValid = true;
+    }
+    if (merged.totalProcessed === 0 && merged.anchorsUpserted === 0 && sawEmptyValid) {
+      merged.emptyValidReport = true;
+    }
+    return merged;
+  }
+
   const candidates: NormalizedInvoiceInput[] = [];
   let skipped = 0;
   let anchorsUpserted = 0;
@@ -396,14 +435,16 @@ export async function ingestInvoicesPayload(
     }
   };
 
-  // Support weekly Drive summary, generic batch { invoices: [...] }, or single-invoice object.
-  const isWeekly =
+  // Support weekly/daily Drive summary, generic batch { invoices: [...] }, or single-invoice object.
+  const isSummaryFormat =
     Array.isArray(rawBody.sarj_kayitlari) ||
     Array.isArray(rawBody.hediye_kartlari) ||
-    Array.isArray(rawBody.kilometre_gecmisi);
+    Array.isArray(rawBody.kilometre_gecmisi) ||
+    (rawBody.gunluk_ozet !== undefined && typeof rawBody.gunluk_ozet === 'object') ||
+    typeof rawBody.rapor_tarihi === 'string';
   const isBatch = Array.isArray(rawBody.invoices);
 
-  if (isWeekly) {
+  if (isSummaryFormat) {
     pushArray(rawBody.sarj_kayitlari, 'sarj');
     pushArray(rawBody.hediye_kartlari, 'hediye_karti');
     if (Array.isArray(rawBody.kilometre_gecmisi)) {
@@ -441,10 +482,65 @@ export async function ingestInvoicesPayload(
   let matchedSessions = 0;
 
   for (const inv of candidates) {
-    const existing = await db
+    let existing = await db
       .prepare('SELECT id, odometer_km FROM charging_invoices WHERE dedup_key = ? LIMIT 1')
       .bind(inv.dedupKey)
       .first<{ id: string; odometer_km: number | null }>();
+
+    const invIsPaytr = isTempPaytrInvoiceNo(inv.invoiceNo);
+
+    if (!existing && !invIsPaytr) {
+      // Upgrade temporary PayTR row in-place when official e-Arsiv invoice arrives later.
+      const refPaytr = extractReferencedPaytrNo(inv.sourceNote);
+      if (refPaytr) {
+        existing = await db
+          .prepare(
+            'SELECT id, odometer_km FROM charging_invoices WHERE UPPER(invoice_no) = ? LIMIT 1'
+          )
+          .bind(refPaytr)
+          .first<{ id: string; odometer_km: number | null }>();
+      }
+      if (!existing && inv.chargedDate && inv.totalTry > 0) {
+        existing = await db
+          .prepare(
+            `SELECT id, odometer_km FROM charging_invoices
+             WHERE charged_date = ?
+               AND LOWER(provider) = LOWER(?)
+               AND invoice_no GLOB 'P[0-9]*'
+               AND LENGTH(invoice_no) >= 16
+               AND ABS(total_try - ?) <= 0.25
+             LIMIT 1`
+          )
+          .bind(inv.chargedDate, inv.provider, inv.totalTry)
+          .first<{ id: string; odometer_km: number | null }>();
+      }
+    } else if (!existing && invIsPaytr) {
+      // Skip superseded temporary PayTR invoice if official e-Arsiv invoice is already stored.
+      let superseded = await db
+        .prepare(
+          'SELECT id FROM charging_invoices WHERE INSTR(UPPER(source_note), UPPER(?)) > 0 LIMIT 1'
+        )
+        .bind(inv.invoiceNo)
+        .first<{ id: string }>();
+      if (!superseded && inv.chargedDate && inv.totalTry > 0) {
+        superseded = await db
+          .prepare(
+            `SELECT id FROM charging_invoices
+             WHERE charged_date = ?
+               AND LOWER(provider) = LOWER(?)
+               AND LENGTH(TRIM(invoice_no)) > 0
+               AND NOT (invoice_no GLOB 'P[0-9]*' AND LENGTH(invoice_no) >= 16)
+               AND ABS(total_try - ?) <= 0.25
+             LIMIT 1`
+          )
+          .bind(inv.chargedDate, inv.provider, inv.totalTry)
+          .first<{ id: string }>();
+      }
+      if (superseded) {
+        skipped++;
+        continue;
+      }
+    }
 
     const linkedOdo =
       inv.odometerKm ??
@@ -457,7 +553,8 @@ export async function ingestInvoicesPayload(
       await db
         .prepare(
           `UPDATE charging_invoices
-           SET invoice_no = ?,
+           SET dedup_key = ?,
+               invoice_no = ?,
                charged_date = ?,
                charged_at_ms = ?,
                provider = ?,
@@ -472,6 +569,7 @@ export async function ingestInvoicesPayload(
            WHERE id = ?`
         )
         .bind(
+          inv.dedupKey,
           inv.invoiceNo,
           inv.chargedDate,
           inv.chargedAtMs,
@@ -540,13 +638,17 @@ export async function ingestInvoicesPayload(
     }
   }
 
+  const totalProcessed = inserted + updated;
+  const emptyValidReport = isSummaryFormat && totalProcessed === 0 && anchorsUpserted === 0;
+
   return {
     inserted,
     updated,
     skipped,
-    totalProcessed: inserted + updated,
+    totalProcessed,
     anchorsUpserted,
     matchedSessions,
+    ...(emptyValidReport ? { emptyValidReport: true } : {}),
   };
 }
 
@@ -1489,7 +1591,7 @@ export async function getCostOverview(
     },
     daily,
     providers,
-    invoices: allInvoices.slice(0, 150),
+    invoices: allInvoices.slice(0, 300),
     chargingSessions: sessions,
   };
 }

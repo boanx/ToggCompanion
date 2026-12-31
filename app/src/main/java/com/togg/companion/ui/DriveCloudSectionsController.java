@@ -15,6 +15,7 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -45,8 +46,8 @@ import java.util.UUID;
  */
 final class DriveCloudSectionsController {
     private static final Locale TR = new Locale("tr", "TR");
-    private static final int[] PERIOD_DAYS = {7, 30, 90, 3650};
-    private static final String[] PERIOD_LABELS = {"7 Gün", "30 Gün", "90 Gün", "Tümü"};
+    private static final int[] PERIOD_DAYS = {7, 30, 90, 180, 365, 3650};
+    private static final String[] PERIOD_LABELS = {"7 Gün", "30 Gün", "90 Gün", "180 Gün", "365 Gün", "Tümü"};
     private static final String[] INVOICE_TYPE_LABELS = {"Şarj", "İşgaliye", "Hediye Kartı", "Ev Şarjı (AC)"};
     private static final String[] INVOICE_TYPE_VALUES = {"sarj", "isgaliye", "hediye_karti", "ev_sarji"};
 
@@ -205,14 +206,20 @@ final class DriveCloudSectionsController {
         tvCostsStatus.setPadding(0, 0, 0, dp(8));
         costsBody.addView(tvCostsStatus);
 
+        HorizontalScrollView periodScroll = new HorizontalScrollView(activity);
+        periodScroll.setFillViewport(true);
+        periodScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pLp.bottomMargin = dp(10);
+
         costsPeriodRow = new LinearLayout(activity);
         costsPeriodRow.setOrientation(LinearLayout.HORIZONTAL);
         costsPeriodRow.setBackgroundResource(R.drawable.tile_bg);
         costsPeriodRow.setPadding(dp(3), dp(3), dp(3), dp(3));
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pLp.bottomMargin = dp(10);
-        costsBody.addView(costsPeriodRow, pLp);
+        periodScroll.addView(costsPeriodRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        costsBody.addView(periodScroll, pLp);
         buildPeriodPills();
 
         costsContent = new LinearLayout(activity);
@@ -240,7 +247,9 @@ final class DriveCloudSectionsController {
             TextView pill = new TextView(activity);
             pill.setText(PERIOD_LABELS[i]);
             pill.setGravity(Gravity.CENTER);
-            pill.setTextSize(12f);
+            pill.setSingleLine(true);
+            pill.setTextSize(11.5f);
+            pill.setPadding(dp(10), 0, dp(10), 0);
             pill.setTextColor(activity.getColor(active ? R.color.accent_togg : R.color.text_secondary));
             pill.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
             pill.setBackgroundResource(active ? R.drawable.tab_selected_bg : android.R.color.transparent);
@@ -252,7 +261,8 @@ final class DriveCloudSectionsController {
                 buildPeriodPills();
                 fetchCosts();
             });
-            costsPeriodRow.addView(pill, new LinearLayout.LayoutParams(0, dp(34), 1f));
+            costsPeriodRow.addView(pill, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34), 1f));
         }
     }
 

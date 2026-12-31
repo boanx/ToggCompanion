@@ -1432,4 +1432,115 @@ describe('LiveToggCloudTelemetryProvider — Secrets, OAuth Rotation & Read-Only
 
     db.close();
   });
+
+  it('recalculates historical trips via POST /api/v1/trips/recalculate with 1.5 km resolution floor', async () => {
+    const db = createMigratedDb();
+    const baseMs = Date.parse('2026-12-26T08:00:00Z');
+    const sourceKey = 'live-recalc-src';
+
+    // Seed 12 calibrating trips (>= 5 km) so empirical percentile fallback is eligible if needed
+    for (let i = 0; i < 12; i++) {
+      const endMs = baseMs + i * 3600_000;
+      await db
+        .prepare(
+          `INSERT INTO trips (
+             id, source_key, dedup_key, source_trip_id, started_measured_at_ms, ended_measured_at_ms, recorded_at_ms,
+             duration_minutes, distance_km, actual_consumption_kwh_per_100km, avg_speed_kmh,
+             outside_temp_mean_c, cabin_temp_start_c, cabin_temp_end_c,
+             heating_degree_minutes, cooling_degree_minutes, warmup_cooldown_delta_c,
+             hvac_summary, hvac_segments_json, observation_count, observation_coverage_ratio, hvac_coverage_ratio,
+             score_withheld_reason, data_status_label, model_version
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 6, 20, 24, 200, 0, 4, 'Kabin', '[]', 20, 0.95, 0, 'INSUFFICIENT_CALIBRATION', 'Kalibrasyon sürüyor', 'ridge-hvac-v1.0')`
+        )
+        .bind(
+          `odo-seg-${10000 + i * 2000}-${12000 + i * 2000}`,
+          sourceKey,
+          `dk-cal-${i}`,
+          `odo-seg-${10000 + i * 2000}-${12000 + i * 2000}`,
+          endMs - 25 * 60_000,
+          endMs,
+          endMs,
+          25,
+          20,
+          21 + (i % 4) * 1.8,
+          48
+        )
+        .run();
+    }
+
+    // Seed 1.87 km COARSE trip with 1% SoC drop in telemetry_observations -> must unlock and score!
+    const shortOkEnd = baseMs + 14 * 3600_000;
+    const shortOkStart = shortOkEnd - 4 * 60_000;
+    await db
+      .prepare(
+        `INSERT INTO trips (
+           id, source_key, dedup_key, source_trip_id, started_measured_at_ms, ended_measured_at_ms, recorded_at_ms,
+           duration_minutes, distance_km, actual_consumption_kwh_per_100km, avg_speed_kmh,
+           outside_temp_mean_c, cabin_temp_start_c, cabin_temp_end_c,
+           heating_degree_minutes, cooling_degree_minutes, warmup_cooldown_delta_c,
+           hvac_summary, hvac_segments_json, observation_count, observation_coverage_ratio, hvac_coverage_ratio,
+           score_withheld_reason, data_status_label, model_version
+         ) VALUES ('odo-seg-705952-706138', ?, 'dk-short-ok', 'odo-seg-705952-706138', ?, ?, ?, 4.16, 1.87, 29, 27, 3.9, 25.5, 23.5, 55, 0, 2, 'Kabin', '[]', 4, 0.75, 0, 'COARSE_ENERGY_RESOLUTION', 'Kısa sürüş (enerji çözünürlüğü düşük)', 'ridge-hvac-v1.0')`
+      )
+      .bind(sourceKey, shortOkStart, shortOkEnd, shortOkEnd)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO telemetry_observations (source_key, vehicle_measured_at_ms, received_at_ms, driving_state, odometer_km, battery_soc)
+         VALUES (?, ?, ?, 'DRIVING', 7060.77, 51), (?, ?, ?, 'DRIVING', 7061.38, 50)`
+      )
+      .bind(sourceKey, shortOkStart + 120_000, shortOkEnd, sourceKey, shortOkEnd, shortOkEnd)
+      .run();
+
+    // Seed 1.30 km COARSE trip with 1% SoC drop -> must stay COARSE_ENERGY_RESOLUTION (< 1.5 km)!
+    const tooShortEnd = baseMs + 15 * 3600_000;
+    const tooShortStart = tooShortEnd - 3 * 60_000;
+    await db
+      .prepare(
+        `INSERT INTO trips (
+           id, source_key, dedup_key, source_trip_id, started_measured_at_ms, ended_measured_at_ms, recorded_at_ms,
+           duration_minutes, distance_km, actual_consumption_kwh_per_100km, avg_speed_kmh,
+           outside_temp_mean_c, cabin_temp_start_c, cabin_temp_end_c,
+           heating_degree_minutes, cooling_degree_minutes, warmup_cooldown_delta_c,
+           hvac_summary, hvac_segments_json, observation_count, observation_coverage_ratio, hvac_coverage_ratio,
+           score_withheld_reason, data_status_label, model_version
+         ) VALUES ('odo-seg-693954-694084', ?, 'dk-too-short', 'odo-seg-693954-694084', ?, ?, ?, 3.0, 1.3, 23, 26, 5.9, 22.5, 23.5, 50, 0, 1, 'Kabin', '[]', 3, 1.0, 0, 'COARSE_ENERGY_RESOLUTION', 'Kısa sürüş (enerji çözünürlüğü düşük)', 'ridge-hvac-v1.0')`
+      )
+      .bind(sourceKey, tooShortStart, tooShortEnd, tooShortEnd)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO telemetry_observations (source_key, vehicle_measured_at_ms, received_at_ms, driving_state, odometer_km, battery_soc)
+         VALUES (?, ?, ?, 'DRIVING', 6939.84, 36), (?, ?, ?, 'DRIVING', 6940.84, 35)`
+      )
+      .bind(sourceKey, tooShortStart + 60_000, tooShortEnd, sourceKey, tooShortEnd, tooShortEnd)
+      .run();
+
+    const env: Env = { DB: db, TRIP_API_TOKEN: 'recalc-test-token-123456', TELEMETRY_PROVIDER: 'synthetic' };
+    const resp = await handleFetch(
+      new Request('https://trips.example/api/v1/trips/recalculate', {
+        method: 'POST',
+        headers: { authorization: 'Bearer recalc-test-token-123456' },
+      }),
+      env
+    );
+    assert.equal(resp.status, 200);
+    const json = (await resp.json()) as {
+      ok: boolean;
+      summary: { upgradedResolutionCount: number; rescoredCount: number; curveSampleCount: number };
+    };
+    assert.equal(json.ok, true);
+    assert.equal(json.summary.upgradedResolutionCount, 1);
+    assert.equal(json.summary.rescoredCount, 13);
+
+    const trips = await listStoredTrips(db, 20);
+    const shortOk = trips.find((t) => t.id === 'odo-seg-705952-706138')!;
+    const tooShort = trips.find((t) => t.id === 'odo-seg-693954-694084')!;
+    assert.equal(shortOk.scoreWithheldReason, null);
+    assert.notEqual(shortOk.efficiencyScore, null);
+    assert.equal(tooShort.scoreWithheldReason, 'COARSE_ENERGY_RESOLUTION');
+    assert.equal(tooShort.efficiencyScore, null);
+
+    db.close();
+  });
 });

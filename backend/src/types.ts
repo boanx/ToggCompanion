@@ -414,6 +414,7 @@ export interface InvoiceIngestResult {
   totalProcessed: number;
   anchorsUpserted: number;
   matchedSessions: number;
+  emptyValidReport?: boolean;
 }
 
 export interface ActiveChargeState {

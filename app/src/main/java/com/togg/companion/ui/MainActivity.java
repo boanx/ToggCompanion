@@ -41,7 +41,12 @@ import android.widget.RadioGroup;
 import android.widget.RadioButton;
 
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -167,9 +172,7 @@ public final class MainActivity extends Activity {
     private TextView tvTpFR;
     private TextView tvTpRL;
     private TextView tvTpRR;
-    private TextView tvTpmsSensorStatus;
     private BatteryArcGaugeView batteryDetailGauge;
-    private VehicleStatusVisualView tiresDetailVisual;
 
     // İklim Tab: HVAC
     private TextView tvCabinTemp;
@@ -486,8 +489,6 @@ public final class MainActivity extends Activity {
         tvTpFR = findViewById(R.id.tv_tp_fr);
         tvTpRL = findViewById(R.id.tv_tp_rl);
         tvTpRR = findViewById(R.id.tv_tp_rr);
-        tvTpmsSensorStatus = findViewById(R.id.tv_tpms_sensor_status);
-        tiresDetailVisual = findViewById(R.id.tires_detail_visual);
 
         // İklim Tab: HVAC
         tvCabinTemp = findViewById(R.id.tv_cabin_temp);
@@ -1583,17 +1584,10 @@ public final class MainActivity extends Activity {
         }
 
         // 3. Lastikler & TPMS (PSI olarak gösterim)
-        if (tiresDetailVisual != null) {
-            tiresDetailVisual.setTelemetry(t);
-        }
         tvTpFL.setText(formatWheelPressureAndTemp(t.getTirePressurePsiFL(), t.tireTempFL));
         tvTpFR.setText(formatWheelPressureAndTemp(t.getTirePressurePsiFR(), t.tireTempFR));
         tvTpRL.setText(formatWheelPressureAndTemp(t.getTirePressurePsiRL(), t.tireTempRL));
         tvTpRR.setText(formatWheelPressureAndTemp(t.getTirePressurePsiRR(), t.tireTempRR));
-        if (tvTpmsSensorStatus != null) {
-            tvTpmsSensorStatus.setText(t.tpmsSensorOk ? "Sensörler Normal" : "TPMS Uyarısı");
-            tvTpmsSensorStatus.setTextColor(getColor(t.tpmsSensorOk ? R.color.status_green : R.color.status_red));
-        }
 
         // 4. İklimlendirme / HVAC
         tvCabinTemp.setText(Double.isFinite(t.cabinTempCelsius) ? String.format(Locale.US, "%.1f°C", t.cabinTempCelsius) : "—");
@@ -2459,7 +2453,7 @@ public final class MainActivity extends Activity {
             caption.setTextSize(11);
             caption.setLetterSpacing(0.12f);
             caption.setGravity(Gravity.CENTER);
-            caption.setPadding(0, 0, 0, dpToPx(12));
+            caption.setPadding(0, 0, 0, dpToPx(CARD_TIRES.equals(key) ? 10 : 12));
             caption.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             card.addView(caption);
@@ -2698,50 +2692,59 @@ public final class MainActivity extends Activity {
                 return card;
             }
             case CARD_TIRES: {
-                TextView frontTv = new TextView(this);
-                frontTv.setText(String.format(Locale.US, "Ön  %.1f · %.1f",
-                        t.getTirePressurePsiFL(), t.getTirePressurePsiFR()));
-                frontTv.setTextColor(getColor(R.color.text_primary));
-                frontTv.setTextSize(15.5f);
-                frontTv.setTypeface(null, Typeface.BOLD);
-                frontTv.setGravity(Gravity.CENTER);
-                frontTv.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout grid = new LinearLayout(this);
+                grid.setOrientation(LinearLayout.VERTICAL);
+                grid.setLayoutParams(new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                card.addView(frontTv);
 
-                TextView rearTv = new TextView(this);
-                rearTv.setText(String.format(Locale.US, "Arka %.1f · %.1f",
-                        t.getTirePressurePsiRL(), t.getTirePressurePsiRR()));
-                rearTv.setTextColor(getColor(R.color.text_primary));
-                rearTv.setTextSize(15.5f);
-                rearTv.setTypeface(null, Typeface.BOLD);
-                rearTv.setGravity(Gravity.CENTER);
-                rearTv.setPadding(0, dpToPx(2), 0, 0);
-                rearTv.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout topRow = new LinearLayout(this);
+                topRow.setOrientation(LinearLayout.HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+                topRow.addView(makeTireCrosshairCell(t.tirePressureFL, t.getTirePressurePsiFL()),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                View vDivTop = new View(this);
+                vDivTop.setBackgroundColor(getColor(R.color.card_stroke));
+                topRow.addView(vDivTop, new LinearLayout.LayoutParams(
+                        Math.max(1, dpToPx(1)), ViewGroup.LayoutParams.MATCH_PARENT));
+                topRow.addView(makeTireCrosshairCell(t.tirePressureFR, t.getTirePressurePsiFR()),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                grid.addView(topRow, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                card.addView(rearTv);
 
-                TextView unitTv = new TextView(this);
-                unitTv.setText("PSI");
-                unitTv.setTextColor(getColor(R.color.accent_togg));
-                unitTv.setTextSize(13.5f);
-                unitTv.setTypeface(null, Typeface.BOLD);
-                unitTv.setGravity(Gravity.CENTER);
-                unitTv.setPadding(0, dpToPx(4), 0, 0);
-                unitTv.setLayoutParams(new LinearLayout.LayoutParams(
+                View hDiv = new View(this);
+                hDiv.setBackgroundColor(getColor(R.color.card_stroke));
+                LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dpToPx(1)));
+                hLp.setMarginStart(dpToPx(4));
+                hLp.setMarginEnd(dpToPx(4));
+                grid.addView(hDiv, hLp);
+
+                LinearLayout bottomRow = new LinearLayout(this);
+                bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+                bottomRow.setGravity(Gravity.CENTER_VERTICAL);
+                bottomRow.addView(makeTireCrosshairCell(t.tirePressureRL, t.getTirePressurePsiRL()),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                View vDivBottom = new View(this);
+                vDivBottom.setBackgroundColor(getColor(R.color.card_stroke));
+                bottomRow.addView(vDivBottom, new LinearLayout.LayoutParams(
+                        Math.max(1, dpToPx(1)), ViewGroup.LayoutParams.MATCH_PARENT));
+                bottomRow.addView(makeTireCrosshairCell(t.tirePressureRR, t.getTirePressurePsiRR()),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                grid.addView(bottomRow, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                card.addView(unitTv);
+
+                card.addView(grid);
 
                 boolean anyLow = t.tirePressureFL < 2.2 || t.tirePressureFR < 2.2
                         || t.tirePressureRL < 2.2 || t.tirePressureRR < 2.2;
                 boolean warn = anyLow || !t.tpmsSensorOk;
                 TextView statusTv = new TextView(this);
                 statusTv.setText(anyLow ? "⚠ Düşük basınç"
-                        : (!t.tpmsSensorOk ? "⚠ Sensör uyarısı" : "✓ Sensörler normal"));
+                        : (!t.tpmsSensorOk ? "⚠ Sensör uyarısı" : "✓ Sensörler faal"));
                 statusTv.setTextColor(getColor(warn ? R.color.status_red : R.color.status_green));
                 statusTv.setTextSize(12f);
                 statusTv.setGravity(Gravity.CENTER);
-                statusTv.setPadding(0, dpToPx(4), 0, 0);
+                statusTv.setPadding(0, dpToPx(8), 0, 0);
                 statusTv.setLayoutParams(new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 card.addView(statusTv);
@@ -2809,6 +2812,33 @@ public final class MainActivity extends Activity {
             }
         }
         return null;
+    }
+
+    private TextView makeTireCrosshairCell(double pressureBar, double pressurePsi) {
+        TextView cell = new TextView(this);
+        cell.setGravity(Gravity.CENTER);
+        cell.setSingleLine(true);
+        cell.setPadding(dpToPx(4), dpToPx(6), dpToPx(4), dpToPx(6));
+        if (!Double.isFinite(pressurePsi) || pressurePsi <= 0) {
+            cell.setText("—");
+            cell.setTextSize(18f);
+            cell.setTypeface(null, Typeface.BOLD);
+            cell.setTextColor(getColor(R.color.text_muted));
+            return cell;
+        }
+        boolean isLow = pressureBar > 0 && pressureBar < 2.2;
+        String numStr = String.valueOf(Math.round(pressurePsi));
+        String full = numStr + " psi";
+        SpannableString span = new SpannableString(full);
+        span.setSpan(new StyleSpan(Typeface.BOLD), 0, numStr.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new ForegroundColorSpan(getColor(isLow ? R.color.status_red : R.color.text_primary)),
+                0, numStr.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new RelativeSizeSpan(0.68f), numStr.length(), full.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new ForegroundColorSpan(getColor(isLow ? R.color.status_red : R.color.text_secondary)),
+                numStr.length(), full.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        cell.setTextSize(19f);
+        cell.setText(span);
+        return cell;
     }
 
     private View buildLocationCard(VehicleTelemetry t) {

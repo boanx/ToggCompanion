@@ -35,9 +35,9 @@ public final class SmartAccessSession {
     private boolean certificateAccepted, phoneProofAccepted, carProofAccepted, carKeyVerifiedInSession, postCertNudgeSent;
     private volatile boolean ready, closed;
     private volatile SmartAccessProtocol.RawStatus status;
-    private byte[] lastSignedStatusPayload;
+    private byte[] lastSignedStatusPayload, pendingSignedCommandPayload;
     private SmartAccessProtocol.CarCommand command;
-    private boolean commandSent, commandAcknowledged, awaitingCarKey, started;
+    private boolean commandSent, commandAcknowledged, commandPromptSeenAfterSend, commandResentAfterPrompt, awaitingCarKey, started;
 
     public SmartAccessSession(SmartAccessCertificate certificate, byte[] pinnedCarKey,
                               Signer signer, Transport transport, Listener listener) {
@@ -76,11 +76,26 @@ public final class SmartAccessSession {
     public SmartAccessProtocol.RawStatus getStatus() { return status; }
     public long getStatusAt() { return statusAt; }
     public void close() {
-        closed = true; ready = false; outgoing = null; command = null; incoming.reset(); statusIncoming.reset();
+        closed = true; ready = false; outgoing = null; incoming.reset(); statusIncoming.reset();
+        clearPendingCommandState();
         if (ownNonce != null) Arrays.fill(ownNonce, (byte) 0);
         if (samNonce != null) Arrays.fill(samNonce, (byte) 0);
         if (lastSignedStatusPayload != null) Arrays.fill(lastSignedStatusPayload, (byte) 0);
         ownNonce = samNonce = lastSignedStatusPayload = null;
+    }
+
+    private void clearPendingCommandState() {
+        command = null;
+        commandSent = commandAcknowledged = commandPromptSeenAfterSend = commandResentAfterPrompt = false;
+        if (pendingSignedCommandPayload != null) {
+            Arrays.fill(pendingSignedCommandPayload, (byte) 0);
+            pendingSignedCommandPayload = null;
+        }
+        if (outgoing != null && outgoingRequest == SmartAccessProtocol.REQUEST_APP_USER_CMD) {
+            outgoing = null;
+            outgoingBlock = 0;
+            outgoingRequest = 0;
+        }
     }
 
     public void receive(byte[] bytes) {
@@ -100,10 +115,9 @@ public final class SmartAccessSession {
                     message = statusIncoming.accept(frame);
                 } catch (IllegalArgumentException statusFrameError) {
                     statusIncoming.reset();
-                    // Do not tear down an authenticated session on malformed/spurious 0x26 frames;
-                    // statusAt is unchanged so the 20s freshness gate still fails closed.
-                    if (ready) return;
-                    throw statusFrameError;
+                    // Do not tear down authentication or an active session on malformed/spurious 0x26 frames;
+                    // authTimeout and the 20s statusAt freshness gate still fail closed.
+                    return;
                 }
                 if (message == null) {
                     byte[] acknowledgment = statusIncoming.acknowledgment(SmartAccessProtocol.REQUEST_SAM_APP_STATUS);
@@ -137,6 +151,10 @@ public final class SmartAccessSession {
 
     private void onRequest(SmartAccessProtocol.RequestFrame frame) throws GeneralSecurityException {
         if (frame.state == SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED) {
+            if (ready && command == null && outgoing == null
+                    && frame.commandId == SmartAccessProtocol.REQUEST_APP_USER_CMD) {
+                return;
+            }
             if (outgoing == null || frame.commandId != outgoingRequest)
                 throw new IllegalArgumentException("Beklenmeyen araç parça onayı.");
             if (outgoingBlock >= 2 && frame.rawJuu == outgoingBlock
@@ -188,7 +206,10 @@ public final class SmartAccessSession {
                     sendData(SmartAccessProtocol.SIGNED_CHALLENGE_MSG, signed, frame.commandId);
                     break;
                 case SmartAccessProtocol.REQUEST_APP_USER_CMD:
-                    if (command != null) return; // Command payload 0x23 is sent upon 0x27 RAND_CHALLENGE_MSG.
+                    if (command != null) {
+                        if (commandSent && !commandAcknowledged) commandPromptSeenAfterSend = true;
+                        return;
+                    }
                     listener.onStage("Araç istek türü: 0x" + Integer.toHexString(frame.commandId));
                     break;
                 default:
@@ -208,11 +229,8 @@ public final class SmartAccessSession {
                         || frame.rawIuu == SmartAccessProtocol.CHALLENGE_LENGTH + SmartAccessProtocol.SIGNATURE_LENGTH)) {
                 return;
             }
-            if (command != null && commandAcknowledged
-                    && frame.commandId == SmartAccessProtocol.REQUEST_APP_USER_CMD
-                    && (frame.rawJuu == 0 || frame.rawJuu == 1)
-                    && (frame.rawIuu == 0
-                        || frame.rawIuu == 18 + SmartAccessProtocol.SIGNATURE_LENGTH)) {
+            if (ready && (command == null || commandAcknowledged)
+                    && frame.commandId == SmartAccessProtocol.REQUEST_APP_USER_CMD) {
                 return;
             }
             if (frame.commandId == SmartAccessProtocol.REQUEST_SAM_APP_STATUS) {
@@ -310,13 +328,17 @@ public final class SmartAccessSession {
                     if (commandSent) throw new IllegalArgumentException("Komut challenge'ı tekrarlandı.");
                     byte[] signing = SmartAccessProtocol.commandSigningData(command, System.currentTimeMillis(), data);
                     byte[] payload = SmartAccessProtocol.signedCommandPayload(signing, signer.sign(signing));
+                    pendingSignedCommandPayload = payload.clone();
+                    commandPromptSeenAfterSend = false;
+                    commandResentAfterPrompt = false;
                     commandSent = true;
                     return () -> {
                         listener.onStage("İmzalı araç komutu gönderiliyor.");
                         sendData(SmartAccessProtocol.APP_USER_CMD_MSG, payload, SmartAccessProtocol.REQUEST_APP_USER_CMD);
                     };
                 } else {
-                    if (!certificateAccepted || carKey.length == 0 || phoneProofAccepted || ready || samNonce != null)
+                    if (ready) return null;
+                    if (!certificateAccepted || carKey.length == 0 || phoneProofAccepted || samNonce != null)
                         throw new IllegalArgumentException("Beklenmeyen araç challenge'ı.");
                     awaitingCarKey = false;
                     carKeyVerifiedInSession = true;
@@ -351,7 +373,7 @@ public final class SmartAccessSession {
                 counter = incomingStatus.counter; status = incomingStatus.status; statusAt = System.currentTimeMillis();
                 boolean becameReady = !ready; ready = true;
                 boolean commandConfirmed = command != null && commandSent && commandAcknowledged && matches(command, status);
-                if (commandConfirmed) { command = null; commandSent = commandAcknowledged = false; }
+                if (commandConfirmed) clearPendingCommandState();
                 SmartAccessProtocol.RawStatus publishedStatus = status;
                 long publishedCounter = counter;
                 return () -> {
@@ -371,6 +393,20 @@ public final class SmartAccessSession {
 
     public boolean isCarProofAccepted() {
         return carProofAccepted;
+    }
+
+    public boolean isAwaitingCommandPromptRetry() {
+        return !closed && ready && command != null && commandSent && !commandAcknowledged
+                && commandPromptSeenAfterSend && !commandResentAfterPrompt && pendingSignedCommandPayload != null;
+    }
+
+    public boolean resendPendingCommandIfUnacknowledged() {
+        if (!isAwaitingCommandPromptRetry()) return false;
+        commandResentAfterPrompt = true;
+        outgoing = null;
+        outgoingBlock = 0;
+        sendData(SmartAccessProtocol.APP_USER_CMD_MSG, pendingSignedCommandPayload, SmartAccessProtocol.REQUEST_APP_USER_CMD);
+        return true;
     }
 
     /**
@@ -409,7 +445,7 @@ public final class SmartAccessSession {
                 if (!certificate.canDrive) throw new IllegalStateException("Sertifikanın sürüş yetkisi yok.");
                 if (!status.canStart) throw new IllegalStateException("Araç başlatmaya hazır değil; telefonun araçtaki konumunu kontrol edin."); break;
         }
-        this.command = command; commandSent = commandAcknowledged = false;
+        this.command = command; commandSent = commandAcknowledged = commandPromptSeenAfterSend = commandResentAfterPrompt = false;
         incomingRequest = SmartAccessProtocol.REQUEST_APP_USER_CMD;
         listener.onStage("Araç komutu için yeni challenge isteniyor.");
         transport.send(SmartAccessProtocol.initialRequest(incomingRequest));
@@ -417,8 +453,14 @@ public final class SmartAccessSession {
 
     public void timeoutCommand() {
         if (command == null) return;
-        // Closing prevents a late challenge or ACK from being reused by a later command.
-        fail("Komutun sonucu araçtan doğrulanamadı. Araç durumunu kontrol edip BLE oturumunu yeniden açın.");
+        String message = !commandSent
+                ? "Araç komut challenge'ı göndermedi; BLE oturumu açık kaldı, tekrar deneyin."
+                : !commandAcknowledged
+                    ? "İmzalı komut onayı araçtan alınamadı; BLE oturumu açık kaldı, tekrar deneyin."
+                    : "İmzalı komut araca iletildi ancak fiziksel durum değişmedi (kapı/koşul engeli olabilir).";
+        clearPendingCommandState();
+        incomingRequest = SmartAccessProtocol.REQUEST_APP_USER_CMD;
+        listener.onCommandResult(false, message);
     }
 
     static boolean matches(SmartAccessProtocol.CarCommand command, SmartAccessProtocol.RawStatus status) {

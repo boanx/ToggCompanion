@@ -125,7 +125,7 @@ public class SmartAccessSessionTest {
         SmartAccessProtocol.DataFrame ownNonceFrame = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0));
         assertEquals(0x27, ownNonceFrame.commandId);
         fixture.ownNonce = ownNonceFrame.payload();
-        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 0);
+        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 1);
         fixture.events.clearFrames();
 
         // Benign SAM PACK_COMPLETE ACK for Phone's 0x27 ownNonce must not abort the session.
@@ -140,7 +140,7 @@ public class SmartAccessSessionTest {
 
         // Verify downstream command tolerates duplicate 0x12 FIRST and zero-length 0x12 PACK_COMPLETE ACK.
         fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
-        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 1);
         fixture.events.clearFrames();
         byte[] cmdNonce = new byte[10]; Arrays.fill(cmdNonce, (byte) 0x55);
         fixture.data(0x27, cmdNonce);
@@ -154,7 +154,7 @@ public class SmartAccessSessionTest {
         assertEquals(0, fixture.events.errors.size());
 
         fixture.request(0x12, 2, 0, 0);
-        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 1);
         fixture.events.clearFrames();
         fixture.status(102, 2, false, 3);
         assertEquals(Arrays.asList(true), fixture.events.results);
@@ -201,7 +201,7 @@ public class SmartAccessSessionTest {
         SmartAccessProtocol.DataFrame ownNonceFrame = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0));
         assertEquals(0x27, ownNonceFrame.commandId);
         fixture.ownNonce = ownNonceFrame.payload();
-        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 0);
+        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 1);
         fixture.events.clearFrames();
 
         // Benign PACK_COMPLETE(10, 1) for 0x27 ownNonce and late crossed 0x11(0, 1) must be ignored cleanly
@@ -217,7 +217,7 @@ public class SmartAccessSessionTest {
 
         // Command ACK with rawIuu=82 and rawJuu=1 plus duplicate PACK_COMPLETE(82, 1)
         fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
-        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 1);
         fixture.events.clearFrames();
         byte[] cmdNonce = new byte[10]; Arrays.fill(cmdNonce, (byte) 0x55);
         fixture.data(0x27, cmdNonce);
@@ -227,7 +227,7 @@ public class SmartAccessSessionTest {
         fixture.events.clearFrames();
 
         fixture.request(0x12, 2, 82, 1);
-        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 1);
         fixture.events.clearFrames();
 
         fixture.request(0x12, 2, 82, 1);
@@ -433,7 +433,7 @@ public class SmartAccessSessionTest {
     @Test public void commandRequiresAcknowledgmentAndFreshSignedPhysicalStatus() throws Exception {
         Fixture fixture = new Fixture(false); fixture.ready(); fixture.events.clearFrames();
         fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
-        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 1);
         fixture.events.clearFrames();
         byte[] nonce = new byte[10]; Arrays.fill(nonce, (byte) 0x42);
         fixture.data(0x27, nonce);
@@ -448,7 +448,7 @@ public class SmartAccessSessionTest {
         assertEquals(0, fixture.events.results.size());
         fixture.events.clearFrames();
         fixture.request(0x12, 2, 82, 0);
-        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 1);
         fixture.events.clearFrames(); fixture.status(103, 2, false, 3);
         assertEquals(Arrays.asList(true), fixture.events.results);
         assertTrue(fixture.session.isReady());
@@ -549,16 +549,76 @@ public class SmartAccessSessionTest {
         assertEquals(0, ready.events.frames.size());
     }
 
-    @Test public void commandTimeoutClosesAgainstLateNonceAndAcknowledgments() throws Exception {
+    @Test public void commandTimeoutPreservesReadySessionAndIgnoresLateNonceAndAcknowledgments() throws Exception {
         Fixture fixture = new Fixture(false); fixture.ready(); fixture.events.clearFrames();
         fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
-        fixture.session.timeoutCommand(); assertClosed(fixture);
+        fixture.events.clearFrames();
+        fixture.session.timeoutCommand();
+        assertTrue(fixture.session.isReady());
         assertEquals(Arrays.asList(false), fixture.events.results);
-        fixture.events.clearFrames(); fixture.data(0x27, new byte[10]); fixture.request(0x12, 2, 82, 0);
-        assertEquals(0, fixture.events.frames.size());
+        assertEquals(0, fixture.events.errors.size());
+
+        // Late 0x27 nonce, 0x12 PRE_PACK_RECEIVED, and 0x12 PACK_COMPLETE after timeout must be ignored cleanly.
+        fixture.events.clearFrames();
+        fixture.data(0x27, new byte[10]);
+        fixture.request(0x12, 1, 82, 2);
+        fixture.request(0x12, 2, 82, 0);
+        assertEquals(1, fixture.events.frames.size()); // Only the 0x12 ACK for the late 0x27 data frame; NO 0x23 command sent.
+        assertRequest(fixture.events.onlyFrame(), 0x12, 2, 10, 0);
         assertEquals(1, fixture.events.results.size());
-        try { fixture.session.sendCommand(SmartAccessProtocol.CarCommand.LOCK); fail("Closed session"); }
-        catch (IllegalStateException expected) { }
+        assertEquals(0, fixture.events.errors.size());
+        assertTrue(fixture.session.isReady());
+
+        // Follow-up command on the preserved READY session completes normally.
+        fixture.events.clearFrames();
+        fixture.session.sendCommand(SmartAccessProtocol.CarCommand.LOCK);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 1);
+        fixture.events.clearFrames();
+        byte[] freshNonce = new byte[10]; Arrays.fill(freshNonce, (byte) 0x66);
+        fixture.data(0x27, freshNonce);
+        assertEquals(2, fixture.events.frames.size());
+        assertRequest(fixture.events.frames.get(0), 0x12, 2, 10, 0);
+        assertEquals(90, fixture.events.frames.get(1).length);
+        fixture.events.clearFrames();
+        fixture.request(0x12, 2, 82, 1);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 1);
+        fixture.events.clearFrames();
+        fixture.status(102, 1, false, 3);
+        assertEquals(Arrays.asList(false, true), fixture.events.results);
+        assertEquals(0, fixture.events.errors.size());
+    }
+
+    @Test public void commandResendsSignedPayloadOnceIfSamPromptsFirstPackWaitingWithoutAck() throws Exception {
+        Fixture fixture = new Fixture(false); fixture.ready(); fixture.events.clearFrames();
+        fixture.session.sendCommand(SmartAccessProtocol.CarCommand.UNLOCK);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 1);
+        fixture.events.clearFrames();
+        byte[] nonce = new byte[10]; Arrays.fill(nonce, (byte) 0x77);
+        fixture.data(0x27, nonce);
+        assertEquals(2, fixture.events.frames.size());
+        byte[] firstCmdFrame = fixture.events.frames.get(1);
+        assertEquals(90, firstCmdFrame.length);
+        assertFalse(fixture.session.isAwaitingCommandPromptRetry());
+        fixture.events.clearFrames();
+
+        // SAM prompts [0x12, FIRST_PACK_WAITING, 0, 1] without acknowledging 0x23.
+        fixture.request(0x12, 0, 0, 1);
+        assertTrue(fixture.session.isAwaitingCommandPromptRetry());
+        assertEquals(0, fixture.events.frames.size());
+
+        // Single prompt-gated resend re-transmits the exact 90-byte 0x23 frame once.
+        assertTrue(fixture.session.resendPendingCommandIfUnacknowledged());
+        assertArrayEquals(firstCmdFrame, fixture.events.onlyFrame());
+        assertFalse(fixture.session.isAwaitingCommandPromptRetry());
+        assertFalse(fixture.session.resendPendingCommandIfUnacknowledged());
+        fixture.events.clearFrames();
+
+        fixture.request(0x12, 2, 82, 1);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 1);
+        fixture.events.clearFrames();
+        fixture.status(102, 2, false, 3);
+        assertEquals(Arrays.asList(true), fixture.events.results);
+        assertEquals(0, fixture.events.errors.size());
     }
 
     @Test public void carKeyChangingDuringBindingIsRejected() throws Exception {
@@ -642,10 +702,21 @@ public class SmartAccessSessionTest {
         fixture.request(0x11, 2, 74, 1);
         assertEquals(2, fixture.events.frames.size());
         fixture.ownNonce = SmartAccessProtocol.decodeDataFrame(fixture.events.frames.get(0)).payload();
-        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 0);
+        assertRequest(fixture.events.frames.get(1), 0x11, 0, 0, 1);
         fixture.events.clearFrames();
 
         fixture.finishCarProof();
+
+        // Malformed 244-byte 0x26 frame arriving BEFORE first valid 93-byte 0x26 must NOT abort authentication.
+        byte[] preReadyMalformed = new byte[244];
+        preReadyMalformed[0] = (byte) SmartAccessProtocol.SAM_APP_STATUS_MSG;
+        preReadyMalformed[1] = 0; // block=0
+        preReadyMalformed[2] = (byte) 236;
+        preReadyMalformed[4] = (byte) 236;
+        preReadyMalformed[6] = 1;
+        fixture.session.receive(preReadyMalformed);
+        assertFalse(fixture.session.isReady());
+        assertEquals(0, fixture.events.errors.size());
 
         byte[] statusPayload = new byte[85];
         statusPayload[0] = statusPayload[1] = 1;
@@ -687,7 +758,7 @@ public class SmartAccessSessionTest {
 
         // Follow-up LOCK command completes and confirms against fresh signed 0x26 status.
         fixture.session.sendCommand(SmartAccessProtocol.CarCommand.LOCK);
-        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x12, 0, 0, 1);
         fixture.events.clearFrames();
         byte[] cmdNonce = new byte[10]; Arrays.fill(cmdNonce, (byte) 0x55);
         fixture.data(0x27, cmdNonce);
@@ -695,7 +766,7 @@ public class SmartAccessSessionTest {
         assertRequest(fixture.events.frames.get(0), 0x12, 2, 10, 0);
         fixture.events.clearFrames();
         fixture.request(0x12, 2, 82, 1);
-        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 0);
+        assertRequest(fixture.events.onlyFrame(), 0x14, 0, 0, 1);
         fixture.events.clearFrames();
         fixture.status(102, 1, false, 3); // CLOSED
         assertEquals(Arrays.asList(true), fixture.events.results);
@@ -820,7 +891,7 @@ public class SmartAccessSessionTest {
             assertEquals(2, events.frames.size());
             SmartAccessProtocol.DataFrame frame = SmartAccessProtocol.decodeDataFrame(events.frames.get(0));
             assertEquals(0x27, frame.commandId); ownNonce = frame.payload();
-            assertRequest(events.frames.get(1), 0x11, 0, 0, 0); events.clearFrames();
+            assertRequest(events.frames.get(1), 0x11, 0, 0, 1); events.clearFrames();
         }
         byte[] carProof() throws GeneralSecurityException {
             byte[] result = Arrays.copyOf(ownNonce, 80); result[10] = 100;
@@ -829,7 +900,7 @@ public class SmartAccessSessionTest {
         void finishCarProof() throws GeneralSecurityException {
             data(0x22, carProof()); assertEquals(2, events.frames.size());
             assertRequest(events.frames.get(0), 0x11, 2, 80, 0);
-            assertRequest(events.frames.get(1), 0x14, 0, 0, 0); events.clearFrames();
+            assertRequest(events.frames.get(1), 0x14, 0, 0, 1); events.clearFrames();
         }
         void toCarProof() throws GeneralSecurityException { toPhoneProof(); finishCarProof(); }
         byte[] statusPayload(long counter, int lock, boolean trunkOpen, int power) throws GeneralSecurityException {

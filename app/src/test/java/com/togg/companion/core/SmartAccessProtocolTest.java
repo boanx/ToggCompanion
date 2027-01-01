@@ -55,7 +55,7 @@ public class SmartAccessProtocolTest {
         assertEquals(0x14, decoded.commandId);
         assertEquals(SmartAccessProtocol.RequestState.PRE_PACK_RECEIVED, decoded.state);
         assertEquals(0x1234, decoded.rawIuu); assertEquals(0x12345678L, decoded.rawJuu);
-        assertArrayEquals(bytes(0x12,0,0,0,0,0,0,0), SmartAccessProtocol.initialRequest(0x12));
+        assertArrayEquals(bytes(0x12,0,0,0,1,0,0,0), SmartAccessProtocol.initialRequest(0x12));
     }
 
     @Test public void requestFieldsRetainUnsignedMaximum() {
@@ -94,7 +94,7 @@ public class SmartAccessProtocolTest {
         byte[] payload = bytes(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25);
         List<byte[]> frames = SmartAccessProtocol.encodeDataFrames(0x26,payload,20);
         SmartAccessProtocol.Reassembler reassembler = new SmartAccessProtocol.Reassembler();
-        assertArrayEquals(bytes(0x14,0,0,0,0,0,0,0), reassembler.acknowledgment(0x14));
+        assertArrayEquals(bytes(0x14,0,0,0,1,0,0,0), reassembler.acknowledgment(0x14));
         assertNull(reassembler.accept(SmartAccessProtocol.decodeDataFrame(frames.get(0))));
         assertArrayEquals(bytes(0x14,1,12,0,2,0,0,0), reassembler.acknowledgment(0x14));
         assertNull(reassembler.accept(SmartAccessProtocol.decodeDataFrame(frames.get(1))));

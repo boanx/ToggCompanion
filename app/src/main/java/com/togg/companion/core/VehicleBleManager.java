@@ -108,7 +108,7 @@ public final class VehicleBleManager {
     private String sessionVin = "", sessionTruId = "", sessionAccount = "";
     static final long GATT_CLOSE_FALLBACK_MS = 750L;
     static final long POST_CLOSE_CONNECT_SETTLE_MS = 200L;
-    private Runnable authTimeout, commandTimeout, writeTimeout, statusPoll, connectionTimeout, postCertNudge;
+    private Runnable authTimeout, commandTimeout, writeTimeout, statusPoll, connectionTimeout, postCertNudge, commandPromptRetry;
     private final java.util.Map<BluetoothGatt, Runnable> closingGatts = new java.util.IdentityHashMap<>();
     private volatile long lastGattClosedAtMs = 0L;
     private Runnable pendingConnectRunnable;
@@ -899,8 +899,9 @@ public final class VehicleBleManager {
                 @Override public void onCommandResult(boolean success, String message) {
                     if (epoch != generation) return;
                     cancel(commandTimeout);
+                    cancel(commandPromptRetry);
                     lastCommandResult = message;
-                    record(success ? "COMMAND_RESULT_CONFIRMED" : "COMMAND_RESULT_UNCONFIRMED");
+                    record(success ? "COMMAND_RESULT_CONFIRMED" : "COMMAND_RESULT_UNCONFIRMED " + message);
                     CommandCallback pending = commandCallback; commandCallback = null; commandPending = false;
                     reply(pending, success, message, telemetry);
                     if (session != null && session.isReady()) setAccessState(AccessState.READY, message);
@@ -1121,6 +1122,18 @@ public final class VehicleBleManager {
         cancel(postCertNudge);
         active.receive(bytes);
         schedulePostCertNudgeIfNeeded(generation, session);
+        scheduleCommandPromptRetryIfNeeded(generation, session);
+    }
+    private void scheduleCommandPromptRetryIfNeeded(int epoch, SmartAccessSession active) {
+        cancel(commandPromptRetry);
+        if (active == null || !active.isAwaitingCommandPromptRetry()) return;
+        commandPromptRetry = () -> {
+            if (epoch != generation || session != active) return;
+            if (active.resendPendingCommandIfUnacknowledged()) {
+                record("CMD_PROMPT_RETRY");
+            }
+        };
+        main.postDelayed(commandPromptRetry, 350);
     }
     private void enqueueWrite(byte[] bytes) {
         if (!isGattReady() || gatt == null || writeChar == null) { sessionFailure("BLE GATT yazma kanalı hazır değil."); return; }
@@ -1169,7 +1182,7 @@ public final class VehicleBleManager {
         setAccessState(AccessState.ERROR, message);
     }
     private void clearSession(String message) {
-        cancel(authTimeout); cancel(commandTimeout); cancel(writeTimeout); cancel(statusPoll); cancel(postCertNudge);
+        cancel(authTimeout); cancel(commandTimeout); cancel(writeTimeout); cancel(statusPoll); cancel(postCertNudge); cancel(commandPromptRetry);
         if (session != null) session.close(); session = null;
         writeQueue.clear(); writeBusy = false; activeWriteChar = null; lastStatusAt = 0;
         authStartedAtMs = 0; authCommandChannelRxCount = 0; unauthenticatedStatusRxCount = 0;
@@ -1204,6 +1217,7 @@ public final class VehicleBleManager {
                 }
                 commandCallback = callback; commandPending = true;
                 lastCommandResult = "Komut sonucu bekleniyor.";
+                record("CMD_REQUEST cmd=" + value.name());
                 session.sendCommand(value);
                 setAccessState(AccessState.COMMAND_PENDING, "İmzalı komut ve araç yanıtı bekleniyor.");
                 SmartAccessSession active = session;

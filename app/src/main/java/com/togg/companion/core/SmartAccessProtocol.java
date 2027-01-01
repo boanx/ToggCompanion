@@ -101,9 +101,9 @@ public final class SmartAccessProtocol {
         return bytes;
     }
 
-    /** Original request constructor defaults: state FIRST, Iuu=0, Juu=0. */
+    /** Active FIRST_PACK_WAITING request asks for 1-based block 1 (Iuu=0, Juu=1; cf. Trumore 0x2296184 & live T10F SAM requests). */
     public static byte[] initialRequest(int commandId) {
-        return encodeRequest(commandId, RequestState.FIRST_PACK_WAITING, 0, 0);
+        return encodeRequest(commandId, RequestState.FIRST_PACK_WAITING, 0, 1);
     }
 
     public static RequestFrame decodeRequest(byte[] bytes) {
